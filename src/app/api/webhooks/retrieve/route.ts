@@ -27,17 +27,26 @@ export async function POST(req: NextRequest) {
       // Body empty or invalid JSON is acceptable, defaults will apply
     }
 
-    const webhookUrl = process.env.N8N_WEBHOOK_URL || "http://localhost:5678/webhook/shopee-automation";
-    const targetUrl = typeof body.webhook_url === "string" && body.webhook_url.trim()
-      ? body.webhook_url.trim()
-      : webhookUrl;
+    const defaultWebhookUrl =
+      process.env.N8N_WEBHOOK_URL ||
+      "http://localhost:5678/webhook/marketplace-script-automation";
+    const targetUrl =
+      typeof body.webhook_url === "string" && body.webhook_url.trim()
+        ? body.webhook_url.trim()
+        : defaultWebhookUrl;
 
     const webhookSecret = process.env.N8N_WEBHOOK_SECRET || "password123";
-    const timeoutSeconds = parseInt(process.env.N8N_REQUEST_TIMEOUT_SECONDS || "300", 10);
+    const timeoutSeconds = parseInt(
+      process.env.N8N_REQUEST_TIMEOUT_SECONDS || "300",
+      10
+    );
 
-    let finalAfterDate = typeof body.gmail_after_date === "string" ? body.gmail_after_date : "";
-    let finalBeforeDate = typeof body.gmail_before_date === "string" ? body.gmail_before_date : "";
-    let finalFilterDisplay = typeof body.filter_display === "string" ? body.filter_display : "";
+    let finalAfterDate =
+      typeof body.gmail_after_date === "string" ? body.gmail_after_date : "";
+    let finalBeforeDate =
+      typeof body.gmail_before_date === "string" ? body.gmail_before_date : "";
+    let finalFilterDisplay =
+      typeof body.filter_display === "string" ? body.filter_display : "";
 
     if (body.start_date && body.end_date) {
       const start = String(body.start_date).trim();
@@ -89,7 +98,8 @@ export async function POST(req: NextRequest) {
       headers["X-Rekap-Key"] = webhookSecret;
     }
 
-    const ipAddress = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip");
+    const ipAddress =
+      req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip");
     const userAgent = req.headers.get("user-agent");
 
     let webhookStatus = 200;
@@ -128,7 +138,8 @@ export async function POST(req: NextRequest) {
         );
       }
     } catch (fetchErr) {
-      const errorMsg = fetchErr instanceof Error ? fetchErr.message : "Webhook request failed";
+      const errorMsg =
+        fetchErr instanceof Error ? fetchErr.message : "Webhook request failed";
 
       await createAuditLog({
         userId: user.userId,
@@ -139,7 +150,11 @@ export async function POST(req: NextRequest) {
         userAgent,
       });
 
-      return apiError(502, "INTERNAL_ERROR", `Failed to dispatch webhook: ${errorMsg}`);
+      return apiError(
+        502,
+        "INTERNAL_ERROR",
+        `Failed to dispatch webhook: ${errorMsg}`
+      );
     }
 
     await createAuditLog({

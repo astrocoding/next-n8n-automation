@@ -35,10 +35,8 @@ export function RetrieveModal({ isOpen, onClose, onSuccess }: RetrieveModalProps
 
   const [startDateStr, setStartDateStr] = useState(formatInputDate(firstOfMonth));
   const [endDateStr, setEndDateStr] = useState(formatInputDate(today));
-  const [webhookUrl, setWebhookUrl] = useState("http://localhost:5678/webhook/marketplace-script-automation");
 
   const [isLoading, setIsLoading] = useState(false);
-  const [showPayload, setShowPayload] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -56,16 +54,6 @@ export function RetrieveModal({ isOpen, onClose, onSuccess }: RetrieveModalProps
   const gmailBeforeDate = formatDateYYYYMMDD(beforeDateObj);
   const filterDisplay = `${formatDateDDMMYYYY(startDate)} sampai ${formatDateDDMMYYYY(endDate)}`;
 
-  const previewPayload = {
-    source: "combined-marketplace-streamlit",
-    request_id: "550e8400-e29b-41d4-a716-446655440000",
-    requested_at: new Date().toISOString(),
-    timezone: "Asia/Jakarta",
-    gmail_after_date: gmailAfterDate,
-    gmail_before_date: gmailBeforeDate,
-    filter_display: filterDisplay,
-  };
-
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
@@ -81,7 +69,6 @@ export function RetrieveModal({ isOpen, onClose, onSuccess }: RetrieveModalProps
           gmail_after_date: gmailAfterDate,
           gmail_before_date: gmailBeforeDate,
           filter_display: filterDisplay,
-          webhook_url: webhookUrl,
         }),
       });
 
@@ -104,7 +91,7 @@ export function RetrieveModal({ isOpen, onClose, onSuccess }: RetrieveModalProps
         onClose();
       }}
       title="Retrieve N8N Webhook Automation"
-      maxWidth="lg"
+      maxWidth="md"
     >
       <form onSubmit={handleSend} className="space-y-4">
         {successMessage && (
@@ -118,14 +105,6 @@ export function RetrieveModal({ isOpen, onClose, onSuccess }: RetrieveModalProps
             {errorMessage}
           </div>
         )}
-
-        <Input
-          label="N8N Webhook URL"
-          value={webhookUrl}
-          onChange={(e) => setWebhookUrl(e.target.value)}
-          placeholder="http://localhost:5678/webhook/marketplace-script-automation"
-          required
-        />
 
         <div className="grid grid-cols-2 gap-3">
           <Input
@@ -144,45 +123,13 @@ export function RetrieveModal({ isOpen, onClose, onSuccess }: RetrieveModalProps
           />
         </div>
 
-        <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] p-3 space-y-1 text-xs">
-          <p className="text-[var(--color-secondary)] font-semibold uppercase">Computed Parameters (app.py format)</p>
+        <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] p-3 space-y-1.5 text-xs">
+          <p className="text-[var(--color-secondary)] font-semibold uppercase">Computed Parameters</p>
           <div className="grid grid-cols-2 gap-2 text-[var(--color-ink)]">
             <p><strong>gmail_after_date:</strong> {gmailAfterDate}</p>
             <p><strong>gmail_before_date:</strong> {gmailBeforeDate}</p>
           </div>
           <p className="text-[var(--color-ink)]"><strong>filter_display:</strong> {filterDisplay}</p>
-        </div>
-
-        {/* Collapsible Payload Preview */}
-        <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--color-secondary)] uppercase">
-              Payload & Header Preview
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowPayload(!showPayload)}
-              className="text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer"
-            >
-              {showPayload ? "Hide Details" : "Show Details"}
-            </button>
-          </div>
-
-          {showPayload && (
-            <div className="mt-2 space-y-2 text-xs font-mono">
-              <div className="text-[var(--color-muted)]">
-                <p><strong>Headers:</strong></p>
-                <p>Accept: application/json</p>
-                <p>Content-Type: application/json</p>
-                <p>Authorization: password123</p>
-                <p>X-Rekap-Key: password123</p>
-              </div>
-
-              <pre className="overflow-auto rounded bg-white p-2.5 text-[11px] text-[var(--color-ink)] border border-[var(--color-border)]">
-                {JSON.stringify(previewPayload, null, 2)}
-              </pre>
-            </div>
-          )}
         </div>
 
         <div className="flex items-center justify-end gap-3 pt-2">

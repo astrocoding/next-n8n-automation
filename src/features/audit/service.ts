@@ -40,6 +40,12 @@ function redactSensitiveData<T>(data: T): T {
   return redacted as T;
 }
 
+function sanitizeInetIp(ip?: string | null): string | null {
+  if (!ip || !ip.trim()) return null;
+  const first = ip.split(",")[0]?.trim();
+  return first || null;
+}
+
 export interface CreateAuditLogParams {
   userId?: string | null;
   action: AuditAction | string;
@@ -59,12 +65,13 @@ export async function createAuditLog(
   const id = crypto.randomUUID();
   const safeOld = oldData ? JSON.stringify(redactSensitiveData(oldData)) : null;
   const safeNew = newData ? JSON.stringify(redactSensitiveData(newData)) : null;
+  const cleanIp = sanitizeInetIp(ipAddress);
 
   const queryText = `
     INSERT INTO audit_logs (id, user_id, action, module, old_data, new_data, ip_address, user_agent, created_at, updated_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
   `;
-  const values = [id, userId || null, action, mod, safeOld, safeNew, ipAddress || null, userAgent || null];
+  const values = [id, userId || null, action, mod, safeOld, safeNew, cleanIp, userAgent || null];
 
   if (client) {
     await client.query(queryText, values);

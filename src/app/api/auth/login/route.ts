@@ -10,6 +10,8 @@ import { apiSuccess } from "@/lib/http/response";
 import { apiError, handleRouteError } from "@/lib/http/error";
 import { createAuditLog } from "@/features/audit/service";
 
+import { extractClientIp } from "@/lib/http/ip";
+
 const loginSchema = z.object({
   email: z.string().email("Invalid email format."),
   password: z.string().min(1, "Password is required."),
@@ -33,7 +35,7 @@ export async function POST(req: NextRequest) {
     const { email: rawEmail, password, rememberMe } = parsed.data;
     const email = rawEmail.trim().toLowerCase();
 
-    const ipAddress = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip");
+    const ipAddress = extractClientIp(req);
     const userAgent = req.headers.get("user-agent");
 
     const { rows } = await pool.query<{

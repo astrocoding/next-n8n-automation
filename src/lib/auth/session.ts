@@ -7,6 +7,12 @@ function hashToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
+function sanitizeInetIp(ip?: string | null): string | null {
+  if (!ip || !ip.trim()) return null;
+  const first = ip.split(",")[0]?.trim();
+  return first || null;
+}
+
 export interface SessionRow {
   id: string;
   user_id: string;
@@ -45,6 +51,7 @@ export async function createSession(
   const sessionId = crypto.randomUUID();
   const rawRefreshToken = crypto.randomBytes(32).toString("hex");
   const refreshTokenHash = hashToken(rawRefreshToken);
+  const cleanIp = sanitizeInetIp(ipAddress);
 
   const accessTtl = parseInt(process.env.AUTH_ACCESS_TTL_SECONDS || "900", 10);
   const refreshTtl = rememberMe
@@ -66,7 +73,7 @@ export async function createSession(
       authMethod,
       refreshTokenHash,
       rememberMe,
-      ipAddress || null,
+      cleanIp,
       userAgent || null,
       accessExpiresAt,
       refreshExpiresAt,
@@ -97,6 +104,7 @@ export async function rotateSessionToken(
   userAgent?: string | null
 ): Promise<RotateSessionResult> {
   const presentedHash = hashToken(rawRefreshToken);
+  const cleanIp = sanitizeInetIp(ipAddress);
 
   return withTransaction(async (client) => {
     // 1. Lock and fetch session row matching current or valid previous hash
@@ -176,7 +184,7 @@ export async function rotateSessionToken(
         newRefreshHash,
         accessExpiresAt,
         refreshExpiresAt,
-        ipAddress || null,
+        cleanIp,
         userAgent || null,
         session.id,
       ]

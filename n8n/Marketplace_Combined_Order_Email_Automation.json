@@ -1,0 +1,624 @@
+{
+  "name": "Marketplace Combined Order Email Automation - Tokopedia Full Legacy Invoice ID",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketplace-script-automation",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -3328,
+        128
+      ],
+      "id": "9c9f6cb6-a555-4f98-b2a5-bcc44a3c7faf",
+      "name": "Webhook",
+      "webhookId": "70be1711-e480-4d57-be65-446516045744",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "p8tcKZQn13CGlWrE",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * BUILD COMBINED GMAIL SEARCH QUERIES v3\n *\n * DATA-CORRECTNESS FIX:\n * - 1 sender per query.\n * - Max 31 days per chunk.\n * - Gmail q date boundaries use UNIX epoch seconds.\n *\n * Why epoch:\n * Gmail interprets YYYY/MM/DD search dates at PST midnight.\n * Workflow UI is Asia/Jakarta, so epoch seconds are safer for\n * exact local-day boundaries.\n *\n * Input is compatible with app_combine.py:\n * gmail_after_date = selected start date - 1 day\n * gmail_before_date = selected end date + 1 day\n *\n * Mode: Run Once for All Items\n */\n\nconst first = $input.first()?.json ?? {};\nconst body = first.body ?? first;\n\nfunction parseDate(value, fieldName) {\n  const raw = String(value ?? '').trim();\n\n  if (!raw) {\n    throw new Error(`${fieldName} tidak ditemukan.`);\n  }\n\n  const normalized = raw.replace(/-/g, '/');\n\n  if (!/^\\d{4}\\/\\d{2}\\/\\d{2}$/.test(normalized)) {\n    throw new Error(\n      `${fieldName} harus YYYY-MM-DD atau YYYY/MM/DD.`\n    );\n  }\n\n  const [year, month, day] =\n    normalized.split('/').map(Number);\n\n  const date =\n    new Date(Date.UTC(year, month - 1, day));\n\n  if (\n    date.getUTCFullYear() !== year ||\n    date.getUTCMonth() !== month - 1 ||\n    date.getUTCDate() !== day\n  ) {\n    throw new Error(\n      `${fieldName} bukan tanggal valid: ${raw}`\n    );\n  }\n\n  return date;\n}\n\nfunction formatDate(date) {\n  const y = date.getUTCFullYear();\n  const m = String(date.getUTCMonth() + 1).padStart(2, '0');\n  const d = String(date.getUTCDate()).padStart(2, '0');\n\n  return `${y}/${m}/${d}`;\n}\n\nfunction addDays(date, days) {\n  const result = new Date(date.getTime());\n\n  result.setUTCDate(\n    result.getUTCDate() + days\n  );\n\n  return result;\n}\n\n/**\n * Convert YYYY-MM-DD represented as UTC calendar fields into\n * Asia/Jakarta 00:00:00 instant.\n *\n * Asia/Jakarta = UTC+07:00.\n */\nfunction jakartaStartEpoch(date) {\n  const utcMilliseconds =\n    Date.UTC(\n      date.getUTCFullYear(),\n      date.getUTCMonth(),\n      date.getUTCDate(),\n      -7,\n      0,\n      0\n    );\n\n  return Math.floor(\n    utcMilliseconds / 1000\n  );\n}\n\nconst afterBoundary =\n  parseDate(\n    body.gmail_after_date,\n    'gmail_after_date'\n  );\n\nconst beforeBoundary =\n  parseDate(\n    body.gmail_before_date,\n    'gmail_before_date'\n  );\n\nif (\n  beforeBoundary.getTime() <=\n  afterBoundary.getTime()\n) {\n  throw new Error(\n    'gmail_before_date harus setelah gmail_after_date.'\n  );\n}\n\nconst firstIncludedDate =\n  addDays(afterBoundary, 1);\n\nconst lastIncludedDate =\n  addDays(beforeBoundary, -1);\n\nif (\n  lastIncludedDate.getTime() <\n  firstIncludedDate.getTime()\n) {\n  throw new Error(\n    'Rentang tanggal tidak memiliki hari yang dapat dicari.'\n  );\n}\n\nconst marketplaces = [\n  {\n    market_place: 'Shopee',\n    email_category: 'shopee_order',\n    sender: 'info@mail.shopee.co.id',\n    extra_query: '',\n  },\n  {\n    market_place: 'ShopeePay',\n    email_category: 'shopeepay_pln',\n    sender: 'book.id@shopee.com',\n    extra_query: '',\n  },\n  {\n    market_place: 'Tokopedia',\n    email_category: 'tokopedia_order',\n    sender: 'noreply@tokopedia.com',\n    extra_query:\n      '-subject:dibatalkan -subject:pembatalan',\n  },\n];\n\nconst MAX_DAYS_PER_CHUNK = 31;\n\nconst chunks = [];\n\nlet chunkStart =\n  firstIncludedDate;\n\nlet chunkIndex = 0;\n\nwhile (\n  chunkStart.getTime() <=\n  lastIncludedDate.getTime()\n) {\n  let chunkEnd =\n    addDays(\n      chunkStart,\n      MAX_DAYS_PER_CHUNK - 1\n    );\n\n  if (\n    chunkEnd.getTime() >\n    lastIncludedDate.getTime()\n  ) {\n    chunkEnd =\n      lastIncludedDate;\n  }\n\n  const nextDayAfterChunk =\n    addDays(chunkEnd, 1);\n\n  /**\n   * after is strictly later than its boundary.\n   * Subtract 1 second so 00:00:00 Jakarta is included.\n   */\n  const afterEpoch =\n    jakartaStartEpoch(chunkStart) - 1;\n\n  /**\n   * before remains exclusive at the next local midnight.\n   */\n  const beforeEpoch =\n    jakartaStartEpoch(nextDayAfterChunk);\n\n  for (const marketplace of marketplaces) {\n    const gmailSearchQuery = [\n      `from:${marketplace.sender}`,\n      marketplace.extra_query,\n      `after:${afterEpoch}`,\n      `before:${beforeEpoch}`,\n    ]\n      .filter(Boolean)\n      .join(' ');\n\n    chunks.push({\n      json: {\n        source:\n          body.source ?? null,\n\n        request_id:\n          body.request_id ?? null,\n\n        requested_at:\n          body.requested_at ?? null,\n\n        timezone:\n          body.timezone ??\n          'Asia/Jakarta',\n\n        gmail_after_date:\n          formatDate(afterBoundary),\n\n        gmail_before_date:\n          formatDate(beforeBoundary),\n\n        filter_display:\n          body.filter_display ?? null,\n\n        market_place:\n          marketplace.market_place,\n\n        email_category:\n          marketplace.email_category,\n\n        gmail_sender:\n          marketplace.sender,\n\n        search_chunk_index:\n          chunkIndex,\n\n        search_chunk_start:\n          formatDate(chunkStart),\n\n        search_chunk_end:\n          formatDate(chunkEnd),\n\n        search_after_epoch:\n          afterEpoch,\n\n        search_before_epoch:\n          beforeEpoch,\n\n        gmail_search_query:\n          gmailSearchQuery,\n\n        gmail_search_strategy:\n          'exact_sender_31_day_chunks_epoch_asia_jakarta',\n\n        extraction_mode:\n          'javascript_no_ai',\n      },\n    });\n  }\n\n  chunkStart =\n    addDays(chunkEnd, 1);\n\n  chunkIndex++;\n}\n\nreturn chunks;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3104,
+        128
+      ],
+      "id": "5cb0742a-5f58-488f-82c1-726be24baa30",
+      "name": "Build Combined Gmail Search Query"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "returnAll": true,
+        "simple": false,
+        "filters": {
+          "q": "={{ $json.gmail_search_query }}",
+          "readStatus": "both"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -2912,
+        128
+      ],
+      "id": "a4ae94e4-4b92-48bd-8635-122803076f54",
+      "name": "Get List Email",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 4000,
+      "webhookId": "d736a489-cca8-4fe0-8e40-f21e5eaaa8ef",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "6SgREB7691s3jStK",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "messageId": "={{ $json.id }}",
+        "simple": false,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -2528,
+        128
+      ],
+      "id": "18553aff-248f-4f99-bc30-ab103ba0a6e0",
+      "name": "Get Full Email",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "webhookId": "ad9f2338-3130-40f7-940a-4e695953d8b3",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "6SgREB7691s3jStK",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "/**\n * Mengambil subject, sender, dan isi email Gmail.\n *\n * Mendukung:\n * - body langsung\n * - payload.body.data\n * - multipart text/plain\n * - multipart text/html\n * - base64url Gmail\n */\n\nfunction decodeBase64Url(value) {\n  if (!value || typeof value !== 'string') {\n    return '';\n  }\n\n  try {\n    const normalized = value\n      .replace(/-/g, '+')\n      .replace(/_/g, '/');\n\n    return Buffer.from(normalized, 'base64').toString('utf8');\n  } catch (error) {\n    return '';\n  }\n}\n\nfunction getHeader(headers, name) {\n  if (!Array.isArray(headers)) {\n    return '';\n  }\n\n  const header = headers.find(\n    (item) =>\n      String(item?.name ?? '').toLowerCase() === name.toLowerCase()\n  );\n\n  return header?.value ?? '';\n}\n\nfunction collectMimeParts(part, result = []) {\n  if (!part || typeof part !== 'object') {\n    return result;\n  }\n\n  const mimeType = String(part.mimeType ?? '').toLowerCase();\n  const encodedData = part.body?.data;\n\n  if (encodedData) {\n    const decoded = decodeBase64Url(encodedData);\n\n    if (mimeType === 'text/plain') {\n      result.push({\n        type: 'plain',\n        content: decoded,\n      });\n    }\n\n    if (mimeType === 'text/html') {\n      result.push({\n        type: 'html',\n        content: decoded,\n      });\n    }\n  }\n\n  if (Array.isArray(part.parts)) {\n    for (const child of part.parts) {\n      collectMimeParts(child, result);\n    }\n  }\n\n  return result;\n}\n\nconst message = $json;\nconst payload = message.payload ?? message;\n\nconst headers =\n  payload.headers ??\n  message.headers ??\n  [];\n\nconst mimeParts = collectMimeParts(payload);\n\nlet plainText = mimeParts\n  .filter((part) => part.type === 'plain')\n  .map((part) => part.content)\n  .join('\\n');\n\nlet htmlText = mimeParts\n  .filter((part) => part.type === 'html')\n  .map((part) => part.content)\n  .join('\\n');\n\n// Beberapa konfigurasi Gmail sudah mengembalikan body langsung.\nif (!plainText) {\n  plainText =\n    message.textPlain ??\n    message.text ??\n    message.body ??\n    '';\n}\n\nif (!htmlText) {\n  htmlText =\n    message.textHtml ??\n    message.html ??\n    '';\n}\n\n// Jika payload utama memiliki body.\nif (!plainText && !htmlText && payload.body?.data) {\n  const decoded = decodeBase64Url(payload.body.data);\n\n  if (\n    String(payload.mimeType ?? '')\n      .toLowerCase()\n      .includes('html')\n  ) {\n    htmlText = decoded;\n  } else {\n    plainText = decoded;\n  }\n}\n\nreturn {\n  json: {\n    gmail_message_id:\n      message.id ??\n      message.messageId ??\n      '',\n\n    thread_id:\n      message.threadId ??\n      '',\n\n    subject: getHeader(headers, 'subject'),\n    from: getHeader(headers, 'from'),\n    to: getHeader(headers, 'to'),\n    email_date: getHeader(headers, 'date'),\n\n    plain_text: plainText,\n    html_text: htmlText,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2320,
+        128
+      ],
+      "id": "f5c3e236-04cb-44c1-a78c-31a664f99878",
+      "name": "Get Body Email"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "/**\n * CLEAN MARKETPLACE EMAIL CONTENT\n *\n * Mengubah plain text / HTML menjadi teks terstruktur tanpa\n * menghilangkan separator tabel yang berguna untuk parser.\n *\n * Mode: Run Once for Each Item\n */\n\nfunction decodeHtmlEntities(text) {\n  const entities = {\n    '&nbsp;': ' ',\n    '&amp;': '&',\n    '&lt;': '<',\n    '&gt;': '>',\n    '&quot;': '\"',\n    '&#39;': \"'\",\n  };\n\n  return String(text ?? '')\n    .replace(\n      /&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;/gi,\n      (match) => entities[match.toLowerCase()] ?? match\n    )\n    .replace(/&#(\\d+);/g, (_, code) =>\n      String.fromCharCode(Number(code))\n    )\n    .replace(/&#x([0-9a-f]+);/gi, (_, code) =>\n      String.fromCharCode(Number.parseInt(code, 16))\n    );\n}\n\nfunction htmlToText(html) {\n  return decodeHtmlEntities(\n    String(html ?? '')\n      .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n      .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n      .replace(/<head[\\s\\S]*?<\\/head>/gi, ' ')\n      .replace(/<br\\s*\\/?>/gi, '\\n')\n      .replace(/<\\/p>/gi, '\\n')\n      .replace(/<\\/div>/gi, '\\n')\n      .replace(/<\\/tr>/gi, '\\n')\n      .replace(/<\\/li>/gi, '\\n')\n      .replace(/<\\/td>/gi, ' | ')\n      .replace(/<[^>]+>/g, ' ')\n  );\n}\n\nconst sourceText =\n  String($json.plain_text ?? '').trim()\n    ? String($json.plain_text)\n    : htmlToText(\n        $json.html_text ??\n        $json.email_content ??\n        ''\n      );\n\nconst cleanContent = String(sourceText)\n  .normalize('NFKC')\n  .replace(/\\u00A0/g, ' ')\n  .replace(/\\\\n/g, '\\n')\n  .replace(/\\r/g, '')\n  .replace(/[ \\t]+/g, ' ')\n  .replace(/ *\\n */g, '\\n')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\nreturn {\n  json: {\n    gmail_message_id: $json.gmail_message_id ?? null,\n    thread_id: $json.thread_id ?? null,\n    subject: $json.subject ?? null,\n    from: $json.from ?? null,\n    to: $json.to ?? null,\n    email_date: $json.email_date ?? null,\n    clean_content: cleanContent,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2128,
+        128
+      ],
+      "id": "04c887a0-04ea-48f3-9c76-0c929e8bdf2d",
+      "name": "Clean Marketplace Email Content"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "/**\n * VALIDATE MARKETPLACE EMAIL - SCRIPT / NO AI\n *\n * Hasil:\n * - shopee_order\n * - shopeepay_pln\n * - tokopedia_order\n *\n * Prinsip:\n * - Shopee: rincian pengiriman/pembayaran TIDAK wajib.\n * - ShopeePay: harus punya konteks PLN + evidence transaksi.\n * - Tokopedia: hanya order berhasil / selesai.\n * - Tokopedia batal/dibatalkan/pembatalan selalu ditolak.\n *\n * Mode: Run Once for Each Item\n */\n\nfunction norm(value) {\n  return String(value ?? '')\n    .normalize('NFKC')\n    .replace(/\\u00A0/g, ' ')\n    .replace(/\\\\n/g, '\\n')\n    .replace(/\\r/g, '')\n    .replace(/[ \\t]+/g, ' ')\n    .replace(/\\n+/g, '\\n')\n    .trim()\n    .toLowerCase();\n}\n\nconst subject = norm($json.subject);\nconst sender = norm($json.from);\nconst content = norm($json.clean_content);\nconst text = `${subject}\\n${content}`;\n\nlet emailCategory = null;\nlet marketPlace = null;\nlet transactionType = null;\nlet isValid = false;\nlet rejectionReason = null;\nlet status = null;\nlet evidence = {};\n\n/**\n * 1) SHOPEEPAY / PLN\n */\nconst isShopeePaySender =\n  sender.includes('book.id@shopee.com');\n\nconst hasPlnContext =\n  /\\b(?:pln|token\\s+listrik|listrik\\s+prabayar|listrik\\s+pascabayar|nomor\\s+token)\\b/i\n    .test(text);\n\nif (isShopeePaySender || hasPlnContext) {\n  emailCategory = 'shopeepay_pln';\n  marketPlace = 'ShopeePay';\n  transactionType = 'Tagihan PLN';\n\n  const isClearlyNonTransactionSubject =\n    /\\b(?:password|kata\\s+sandi|otp|kode\\s+verifikasi|login|keamanan\\s+akun|promo|promosi|newsletter|survey|survei)\\b/i\n      .test(subject);\n\n  const hasOrderNumber =\n    /\\b(?:nomor|no\\.?)\\s+pesanan\\b/i.test(text);\n\n  const hasCustomerNumber =\n    /\\bnomor\\s+pelanggan\\b/i.test(text);\n\n  const hasTokenNumber =\n    /\\bnomor\\s+token\\b/i.test(text);\n\n  const hasTransaction =\n    /\\b(?:transaksi|pembelian|pembayaran|pesanan)\\b/i.test(text);\n\n  const hasTransactionSuccess =\n    /\\b(?:transaksi|pembelian|pembayaran|pesanan)[\\s\\S]{0,120}\\b(?:berhasil|selesai|diproses|dibayar)\\b/i\n      .test(text);\n\n  const hasTotalPayment =\n    /\\b(?:total\\s+pembayaran|total\\s+dibayar|total\\s+dibayarkan)\\b/i\n      .test(text);\n\n  const hasEvidence =\n    hasOrderNumber ||\n    hasCustomerNumber ||\n    hasTokenNumber ||\n    hasTransaction ||\n    hasTransactionSuccess ||\n    hasTotalPayment;\n\n  isValid =\n    hasPlnContext &&\n    hasEvidence &&\n    !isClearlyNonTransactionSubject;\n\n  rejectionReason =\n    isClearlyNonTransactionSubject\n      ? 'clearly_non_transaction_subject'\n      : (\n          !hasPlnContext\n            ? 'no_pln_context'\n            : (\n                !hasEvidence\n                  ? 'no_transaction_evidence'\n                  : null\n              )\n        );\n\n  status = isValid ? 'valid_order' : 'not_order';\n\n  evidence = {\n    has_pln_context: hasPlnContext,\n    has_order_number: hasOrderNumber,\n    has_customer_number: hasCustomerNumber,\n    has_token_number: hasTokenNumber,\n    has_transaction: hasTransaction,\n    has_transaction_success: hasTransactionSuccess,\n    has_total_payment: hasTotalPayment,\n  };\n}\n\n/**\n * 2) TOKOPEDIA\n */\nif (\n  !emailCategory &&\n  (\n    sender.includes('noreply@tokopedia.com') ||\n    /\\b(?:no\\.?\\s*)?invoice\\b/i.test(text)\n  )\n) {\n  emailCategory = 'tokopedia_order';\n  marketPlace = 'Tokopedia';\n  transactionType = 'Marketplace Order';\n\n  const isCancelled =\n    /\\b(?:dibatalkan|pembatalan|pesanan\\s+batal|transaksi\\s+batal|order\\s+cancelled|canceled|cancelled)\\b/i\n      .test(text);\n\n  const isClearlyNonOrderSubject =\n    /\\b(?:password|kata\\s+sandi|otp|kode\\s+verifikasi|login|keamanan\\s+akun|promo|promosi|newsletter|survey|survei)\\b/i\n      .test(subject);\n\n  const isCompleted =\n    /\\b(?:pesanan\\s+selesai|pesananmu\\s+selesai|pesanan\\s+telah\\s+selesai)\\b/i\n      .test(text) ||\n    /\\bselesai\\b/i.test(subject);\n\n  const isSuccessful =\n    /\\b(?:checkout\\s+pesanan[\\s\\S]{0,120}\\bberhasil|pesanan[\\s\\S]{0,120}\\bberhasil)\\b/i\n      .test(subject) ||\n    /\\bpembayaran\\s+terverifikasi\\b/i.test(text) ||\n    /\\bpembayaran\\s+(?:berhasil|diterima|dikonfirmasi)\\b/i.test(text);\n\n  const hasInvoice =\n    /\\b(?:no\\.?\\s*)?invoice\\b/i.test(text);\n\n  const hasOrderContext =\n    /\\b(?:pesanan|checkout|rincian\\s+pesanan|total\\s+belanja|total\\s+bayar)\\b/i\n      .test(text);\n\n  const validStatus =\n    isCompleted || isSuccessful;\n\n  isValid =\n    !isCancelled &&\n    !isClearlyNonOrderSubject &&\n    validStatus &&\n    (hasInvoice || hasOrderContext);\n\n  status =\n    isCancelled\n      ? 'cancelled'\n      : (\n          isCompleted\n            ? 'completed'\n            : (\n                isSuccessful\n                  ? 'successful'\n                  : 'unsupported_status'\n              )\n        );\n\n  rejectionReason =\n    isCancelled\n      ? 'cancelled_order'\n      : (\n          isClearlyNonOrderSubject\n            ? 'clearly_non_order_subject'\n            : (\n                !validStatus\n                  ? 'not_completed_or_successful'\n                  : (\n                      !(hasInvoice || hasOrderContext)\n                        ? 'no_order_evidence'\n                        : null\n                    )\n              )\n        );\n\n  evidence = {\n    is_cancelled: isCancelled,\n    is_completed: isCompleted,\n    is_successful: isSuccessful,\n    has_invoice: hasInvoice,\n    has_order_context: hasOrderContext,\n  };\n}\n\n/**\n * 3) SHOPEE ORDER\n */\nif (\n  !emailCategory &&\n  (\n    sender.includes('info@mail.shopee.co.id') ||\n    /\\brincian\\s+pesanan\\b/i.test(text)\n  )\n) {\n  emailCategory = 'shopee_order';\n  marketPlace = 'Shopee';\n  transactionType = 'Marketplace Order';\n\n  const isClearlyNonOrderSubject =\n    /\\b(?:password|kata\\s+sandi|otp|kode\\s+verifikasi|verifikasi\\s+akun|login|masuk\\s+akun|keamanan\\s+akun|akun\\s+shopee|customer\\s+service|layanan\\s+pelanggan|survey|survei|promo|promosi|newsletter)\\b/i\n      .test(subject);\n\n  const hasOrderNumber =\n    /\\b(?:no\\.?\\s*pesanan|nomor\\s+pesanan|order\\s*(?:id|number|#))\\b/i\n      .test(text);\n\n  const hasOrderDetail =\n    /\\brincian\\s+pesanan\\b/i.test(text);\n\n  const hasOrderDate =\n    /\\btanggal\\s+pemesanan\\b/i.test(text);\n\n  const hasOrderStatus =\n    /\\bpesanan(?:mu|\\s+anda)?\\b[\\s\\S]{0,180}\\b(?:dibuat|berhasil|dikonfirmasi|diproses|dikemas|disiapkan|dikirim|diantar|diterima|selesai|dibatalkan|refund|pengembalian)\\b/i\n      .test(text);\n\n  const hasPurchaseLanguage =\n    /\\b(?:pesanan|order|pembelian|checkout|transaksi\\s+pembelian)\\b/i\n      .test(text);\n\n  const hasProductContext =\n    /\\b(?:produk|barang|penjual|variasi|jumlah|harga|subtotal)\\b/i\n      .test(text);\n\n  const hasPaymentConfirmation =\n    /\\b(?:pembayaran\\s+(?:berhasil|diterima|dikonfirmasi)|telah\\s+dibayar)\\b/i\n      .test(text);\n\n  const hasShippingStatus =\n    /\\b(?:paket|pesanan)\\b[\\s\\S]{0,120}\\b(?:dikirim|diantar|sampai|diterima)\\b/i\n      .test(text);\n\n  const hasOrderEvidence =\n    hasOrderNumber ||\n    hasOrderDetail ||\n    hasOrderDate ||\n    hasOrderStatus ||\n    hasPaymentConfirmation ||\n    hasShippingStatus ||\n    (\n      hasPurchaseLanguage &&\n      hasProductContext\n    );\n\n  isValid =\n    hasOrderEvidence &&\n    !isClearlyNonOrderSubject;\n\n  rejectionReason =\n    isClearlyNonOrderSubject\n      ? 'clearly_non_order_subject'\n      : (\n          hasOrderEvidence\n            ? null\n            : 'no_order_evidence'\n        );\n\n  status =\n    isValid\n      ? 'valid_order'\n      : 'not_order';\n\n  evidence = {\n    has_order_number: hasOrderNumber,\n    has_order_detail: hasOrderDetail,\n    has_order_date: hasOrderDate,\n    has_order_status: hasOrderStatus,\n    has_purchase_language: hasPurchaseLanguage,\n    has_product_context: hasProductContext,\n    has_payment_confirmation: hasPaymentConfirmation,\n    has_shipping_status: hasShippingStatus,\n  };\n}\n\nif (!emailCategory) {\n  rejectionReason = 'unsupported_sender_or_marketplace';\n  status = 'not_supported';\n}\n\nreturn {\n  json: {\n    ...$json,\n\n    email_category: emailCategory,\n    market_place: marketPlace,\n    transaction_type: transactionType,\n\n    is_valid_marketplace_email: isValid,\n    validation_status: status,\n    rejection_reason: rejectionReason,\n    order_evidence: evidence,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1952,
+        128
+      ],
+      "id": "2e734974-637b-4818-b55d-26850aade176",
+      "name": "Validate Marketplace Email"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "eb74ac18-1538-4911-9747-2f4c4ca26297",
+              "leftValue": "={{ $json.is_valid_marketplace_email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -1776,
+        128
+      ],
+      "id": "c942a497-2483-47d1-9240-6ff5358dabd9",
+      "name": "Only Valid Marketplace Emails"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "/**\n * PREPARE COMPACT MARKETPLACE EMAIL SECTIONS\n *\n * Menyediakan extraction_input yang ringan dan deterministic.\n * Parser berikutnya tetap JavaScript, tidak ada AI Model.\n *\n * Mode: Run Once for Each Item\n */\n\nconst text = String($json.clean_content ?? '');\n\nfunction clean(value) {\n  return String(value ?? '')\n    .normalize('NFKC')\n    .replace(/\\u00A0/g, ' ')\n    .replace(/\\\\n/g, '\\n')\n    .replace(/\\r/g, '')\n    .replace(/[ \\t]+/g, ' ')\n    .replace(/ *\\n */g, '\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n}\n\nfunction removeUrls(value) {\n  return String(value ?? '')\n    .replace(/\\[\\s*https?:\\/\\/[^\\]]+\\]/gi, ' ')\n    .replace(/https?:\\/\\/\\S+/gi, ' ');\n}\n\nfunction findMarker(content, pattern, startIndex = 0) {\n  const sliced = content.slice(startIndex);\n  const match = pattern.exec(sliced);\n\n  if (!match) {\n    return null;\n  }\n\n  return {\n    start: startIndex + match.index,\n    end: startIndex + match.index + match[0].length,\n  };\n}\n\nfunction addShopeeLabelBoundaries(value) {\n  const labels = [\n    'No\\\\.?\\\\s*Pesanan',\n    'Tanggal\\\\s+Pemesanan',\n    'Penjual',\n    'Pesan\\\\s+ke\\\\s+Penjual',\n    'Variasi',\n    'Jumlah',\n    'Harga',\n    'Subtotal',\n    'Ongkos\\\\s+Kirim',\n    'Diskon\\\\s+Voucher\\\\s+Shopee',\n    'Kode\\\\s+Promo\\\\s+Voucher\\\\s+Shopee',\n    'Diskon\\\\s+Voucher\\\\s+Toko',\n    'Kode\\\\s+Promo\\\\s+Voucher\\\\s+Toko',\n    'Biaya\\\\s+Layanan',\n    'Total\\\\s+Pembayaran',\n    'Nama\\\\s+Penerima',\n    'No\\\\.?\\\\s*Telepon',\n    'Alamat(?:\\\\s+Pengiriman)?',\n    'Metode\\\\s+Pembayaran',\n    'Tanggal\\\\s+Pembayaran',\n    'Tanggal\\\\s+Konfirmasi\\\\s+COD',\n    'Total\\\\s+Dibayarkan',\n  ];\n\n  const regex = new RegExp(\n    `\\\\s*(${labels.join('|')})\\\\s*:`,\n    'gi'\n  );\n\n  return String(value ?? '')\n    .replace(regex, '\\n$1:');\n}\n\nfunction normalizeSection(value, shopeeLabels = false) {\n  const source = shopeeLabels\n    ? addShopeeLabelBoundaries(removeUrls(value))\n    : removeUrls(value);\n\n  return String(source ?? '')\n    .replace(/\\s*\\|\\s*/g, '\\n')\n    .replace(/`+/g, ' ')\n    .replace(/[ \\t]+/g, ' ')\n    .replace(/ *\\n */g, '\\n')\n    .replace(/\\n{2,}/g, '\\n')\n    .trim();\n}\n\nfunction removeUnusedShopeeFields(value) {\n  return String(value ?? '')\n    .replace(\n      /\\n?Variasi\\s*:[\\s\\S]*?(?=\\nJumlah\\s*:)/gi,\n      '\\n'\n    )\n    .replace(\n      /\\n?Kode\\s+Promo\\s+Voucher\\s+Shopee\\s*:[\\s\\S]*?(?=\\n(?:Diskon|Kode|Biaya|Total)\\b)/gi,\n      '\\n'\n    )\n    .replace(\n      /\\n?Diskon\\s+Voucher\\s+Toko\\s*:[\\s\\S]*?(?=\\n(?:Kode|Biaya|Total)\\b)/gi,\n      '\\n'\n    )\n    .replace(\n      /\\n?Kode\\s+Promo\\s+Voucher\\s+Toko\\s*:[\\s\\S]*?(?=\\n(?:Biaya|Total)\\b)/gi,\n      '\\n'\n    )\n    .replace(/\\n{2,}/g, '\\n')\n    .trim();\n}\n\nfunction extractBetween(source, start, ends = []) {\n  const lower = source.toLowerCase();\n  const startIndex = lower.indexOf(start.toLowerCase());\n\n  if (startIndex === -1) {\n    return '';\n  }\n\n  let endIndex = source.length;\n\n  for (const end of ends) {\n    const idx = lower.indexOf(\n      end.toLowerCase(),\n      startIndex + start.length\n    );\n\n    if (idx !== -1 && idx < endIndex) {\n      endIndex = idx;\n    }\n  }\n\n  return source\n    .substring(startIndex, endIndex)\n    .trim();\n}\n\nlet extractionInput = '';\nlet sectionDebug = {};\n\nif ($json.email_category === 'shopee_order') {\n  const content = clean(text);\n\n  const orderMarker = findMarker(\n    content,\n    /RINCIAN\\s+PESANAN/i\n  );\n\n  const shippingMarker = findMarker(\n    content,\n    /RINCIAN\\s+PENGIRIMAN/i,\n    orderMarker?.end ?? 0\n  );\n\n  const paymentMarker = findMarker(\n    content,\n    /RINCIAN\\s+PEMBAYARAN/i,\n    shippingMarker?.end ??\n      orderMarker?.end ??\n      0\n  );\n\n  let orderSection = '';\n\n  if (orderMarker) {\n    orderSection = content.slice(\n      orderMarker.end,\n      shippingMarker?.start ??\n        paymentMarker?.start ??\n        content.length\n    );\n  } else {\n    // Fallback untuk email status/order parsial.\n    orderSection = content;\n  }\n\n  let shippingSection = '';\n\n  if (shippingMarker) {\n    shippingSection = content.slice(\n      shippingMarker.end,\n      paymentMarker?.start ?? content.length\n    );\n  }\n\n  let paymentSection = '';\n\n  if (paymentMarker) {\n    paymentSection = content.slice(\n      paymentMarker.end\n    );\n  }\n\n  orderSection = removeUnusedShopeeFields(\n    normalizeSection(orderSection, true)\n  );\n\n  shippingSection =\n    normalizeSection(shippingSection, true);\n\n  paymentSection =\n    normalizeSection(paymentSection, true)\n      .replace(\n        /\\n(?:LANGKAH\\s+SELANJUTNYA|BERI\\s+PENILAIAN|NILAI\\s+PESANAN|LIHAT\\s+PESANAN|PUSAT\\s+BANTUAN|BUTUH\\s+BANTUAN|AYO,\\s*BELANJA\\s+LAGI|SALAM,?\\s*TIM\\s+SHOPEE)[\\s\\S]*$/i,\n        ''\n      )\n      .trim();\n\n  if (orderSection.length > 6000) {\n    orderSection = orderSection.slice(0, 6000);\n  }\n\n  if (shippingSection.length > 2200) {\n    shippingSection = shippingSection.slice(0, 2200);\n  }\n\n  if (paymentSection.length > 1200) {\n    paymentSection = paymentSection.slice(0, 1200);\n  }\n\n  extractionInput = [\n    `SUBJECT:\\n${$json.subject ?? ''}`,\n    `RINCIAN PESANAN:\\n${orderSection}`,\n    `RINCIAN PENGIRIMAN:\\n${shippingSection}`,\n    `RINCIAN PEMBAYARAN:\\n${paymentSection}`,\n  ].join('\\n\\n');\n\n  sectionDebug = {\n    order_length: orderSection.length,\n    shipping_length: shippingSection.length,\n    payment_length: paymentSection.length,\n  };\n}\n\nif ($json.email_category === 'shopeepay_pln') {\n  /**\n   * Untuk ShopeePay PLN, field penting tersebar sebelum dan sesudah\n   * \"Nomor token\", sehingga parser memakai body transaksi bersih\n   * secara utuh (dibatasi agar tetap ringan).\n   */\n  const compactPlnContent =\n    clean(text).slice(0, 7000);\n\n  extractionInput = [\n    `SUBJECT:\\n${$json.subject ?? ''}`,\n    `ISI EMAIL TRANSAKSI SHOPEEPAY PLN:\\n${compactPlnContent}`,\n  ].join('\\n\\n');\n\n  sectionDebug = {\n    content_length: compactPlnContent.length,\n  };\n}\n\nif ($json.email_category === 'tokopedia_order') {\n  /**\n   * Tokopedia v6 parser membutuhkan urutan plain-text asli.\n   * Jangan terlalu agresif memotong label/nominal.\n   */\n  extractionInput = text.slice(0, 12000);\n\n  sectionDebug = {\n    content_length: extractionInput.length,\n    source_status:\n      $json.validation_status ?? null,\n  };\n}\n\nreturn {\n  json: {\n    ...$json,\n    extraction_input: extractionInput,\n    section_debug: sectionDebug,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1552,
+        112
+      ],
+      "id": "198ef4c2-4fc3-4a19-bb85-f316b6552a56",
+      "name": "Prepare Compact Marketplace Email Sections"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "/**\n * SCRIPT EXTRACT MARKETPLACE ORDER - NO AI\n *\n * Output raw schema universal.\n *\n * Mode: Run Once for Each Item\n */\n\nconst category = $json.email_category;\nconst input =\n  String(\n    $json.extraction_input ??\n    $json.clean_content ??\n    ''\n  )\n    .normalize('NFKC')\n    .replace(/\\u00A0/g, ' ')\n    .replace(/\\\\n/g, '\\n')\n    .replace(/\\r/g, '')\n    .replace(/[ \\t]+/g, ' ')\n    .replace(/ *\\n */g, '\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n\nfunction cleanText(value) {\n  if (\n    value === null ||\n    value === undefined\n  ) {\n    return null;\n  }\n\n  const text =\n    String(value)\n      .normalize('NFKC')\n      .replace(/\\u00A0/g, ' ')\n      .replace(/[ \\t]+/g, ' ')\n      .replace(/ *\\n */g, '\\n')\n      .trim();\n\n  if (\n    !text ||\n    ['null', 'none', 'undefined']\n      .includes(text.toLowerCase())\n  ) {\n    return null;\n  }\n\n  return text;\n}\n\nfunction firstCapture(source, patterns) {\n  for (const pattern of patterns) {\n    const match = String(source ?? '').match(pattern);\n\n    if (match?.[1]) {\n      return cleanText(match[1]);\n    }\n  }\n\n  return null;\n}\n\nfunction moneyAfterLabel(source, labelPattern) {\n  const regex =\n    new RegExp(\n      `(?:^|\\\\n|\\\\s)(?:${labelPattern})\\\\s*:\\\\s*(-?\\\\s*Rp\\\\s*[\\\\d.]+(?:,\\\\d+)?|-?\\\\s*[\\\\d.]+)`,\n      'i'\n    );\n\n  const match = regex.exec(String(source ?? ''));\n\n  return match?.[1]\n    ? cleanText(match[1])\n    : null;\n}\n\nfunction sectionBetween(\n  source,\n  startPattern,\n  endPatterns = []\n) {\n  const startRegex =\n    new RegExp(startPattern, 'i');\n\n  const startMatch =\n    startRegex.exec(source);\n\n  if (!startMatch) {\n    return '';\n  }\n\n  const start =\n    startMatch.index +\n    startMatch[0].length;\n\n  let end = source.length;\n\n  for (const endPattern of endPatterns) {\n    const remainder = source.slice(start);\n    const endRegex =\n      new RegExp(endPattern, 'i');\n    const endMatch =\n      endRegex.exec(remainder);\n\n    if (endMatch) {\n      const absolute =\n        start + endMatch.index;\n\n      if (absolute < end) {\n        end = absolute;\n      }\n    }\n  }\n\n  return source\n    .slice(start, end)\n    .trim();\n}\n\nfunction textAfterLabel(\n  source,\n  labelPattern,\n  stopPatterns = []\n) {\n  const startRegex =\n    new RegExp(\n      `(?:^|\\\\n)(?:${labelPattern})\\\\s*:\\\\s*`,\n      'i'\n    );\n\n  const startMatch =\n    startRegex.exec(source);\n\n  if (!startMatch) {\n    return null;\n  }\n\n  const start =\n    startMatch.index +\n    startMatch[0].length;\n\n  let end =\n    source.length;\n\n  for (const stopPattern of stopPatterns) {\n    const remainder =\n      source.slice(start);\n\n    const stopRegex =\n      new RegExp(\n        `\\\\n(?:${stopPattern})\\\\s*:`,\n        'i'\n      );\n\n    const stopMatch =\n      stopRegex.exec(remainder);\n\n    if (stopMatch) {\n      const absolute =\n        start + stopMatch.index;\n\n      if (absolute < end) {\n        end = absolute;\n      }\n    }\n  }\n\n  return cleanText(\n    source.slice(start, end)\n  );\n}\n\nfunction moneyToken(value) {\n  const match =\n    String(value ?? '')\n      .match(\n        /-?\\s*Rp\\s*[\\d.]+(?:,\\d+)?/i\n      );\n\n  return match?.[0]\n    ? cleanText(match[0])\n    : null;\n}\n\nfunction stripMarkdownLink(value) {\n  const text = cleanText(value);\n\n  if (!text) {\n    return null;\n  }\n\n  return text\n    .replace(\n      /^\\[([^\\]]+)\\]\\([^)]+\\)$/,\n      '$1'\n    )\n    .trim() ||\n    null;\n}\n\nfunction emptyRaw() {\n  return {\n    transaction_id_raw: null,\n    transaction_date_raw: null,\n    store_name_raw: null,\n    recipient_name_raw: null,\n    address_raw: null,\n    products_raw: [],\n    subtotal_raw: null,\n    seller_discount_raw: null,\n    platform_discount_raw: null,\n    shipping_cost_raw: null,\n    shipping_discount_raw: null,\n    shipping_insurance_raw: null,\n    cod_fee_raw: null,\n    voucher_discount_raw: null,\n    service_fee_raw: null,\n    total_payment_raw: null,\n    received_date_raw: null,\n    customer_number_raw: null,\n    customer_name_raw: null,\n    token_number_raw: null,\n    source_status: null,\n  };\n}\n\nconst raw = emptyRaw();\n\n/**\n * ---------------------------------------------------\n * SHOPEE ORDER\n * ---------------------------------------------------\n */\nif (category === 'shopee_order') {\n  const orderSectionRaw =\n    sectionBetween(\n      input,\n      'RINCIAN\\\\s+PESANAN\\\\s*:\\\\s*',\n      [\n        '\\\\n\\\\s*RINCIAN\\\\s+PENGIRIMAN\\\\s*:',\n        '\\\\n\\\\s*RINCIAN\\\\s+PEMBAYARAN\\\\s*:',\n      ]\n    );\n\n  const shippingSection =\n    sectionBetween(\n      input,\n      'RINCIAN\\\\s+PENGIRIMAN\\\\s*:\\\\s*',\n      [\n        '\\\\n\\\\s*RINCIAN\\\\s+PEMBAYARAN\\\\s*:',\n      ]\n    );\n\n  const paymentSection =\n    sectionBetween(\n      input,\n      'RINCIAN\\\\s+PEMBAYARAN\\\\s*:\\\\s*'\n    );\n\n  let orderSection =\n    String(orderSectionRaw)\n      .replace(\n        /([^\\n])\\s+(?=(\\d{1,2})\\.\\s+[A-Za-z0-9])/g,\n        '$1\\n'\n      )\n      .replace(\n        /([^\\n])\\s+(Pesan\\s+ke\\s+Penjual\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Jumlah\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Harga\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Subtotal\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Ongkos\\s+Kirim\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Diskon\\s+Voucher\\s+Shopee\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Biaya\\s+Layanan\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(\n        /([^\\n])\\s+(Total\\s+Pembayaran\\s*:)/gi,\n        '$1\\n$2'\n      )\n      .replace(/\\n{2,}/g, '\\n')\n      .trim();\n\n  raw.transaction_id_raw =\n    firstCapture(\n      orderSection,\n      [\n        /(?:No\\.?\\s*Pesanan|Nomor\\s+Pesanan)\\s*:?\\s*#?\\s*([A-Z0-9-]{8,40})/i,\n        /Order\\s*ID\\s*:?\\s*#?\\s*([A-Z0-9-]{8,40})/i,\n      ]\n    );\n\n  raw.transaction_date_raw =\n    firstCapture(\n      orderSection,\n      [\n        /Tanggal\\s+Pemesanan\\s*:\\s*([^\\n]+)/i,\n      ]\n    );\n\n  raw.store_name_raw =\n    firstCapture(\n      orderSection,\n      [\n        /Penjual\\s*:\\s*([\\s\\S]*?)(?=\\nPesan\\s+ke\\s+Penjual\\s*:|\\n\\d{1,2}\\.\\s+|\\n(?:Jumlah|Harga|Subtotal|Ongkos\\s+Kirim|Diskon\\s+Voucher|Biaya\\s+Layanan|Total\\s+Pembayaran)\\s*:|$)/i,\n      ]\n    );\n\n  const productStartRegex =\n    /(?:^|\\n)(\\d{1,2})\\.\\s+([^\\n]+)/g;\n\n  const productStarts = [];\n  let productStartMatch;\n\n  while (\n    (\n      productStartMatch =\n        productStartRegex.exec(\n          orderSection\n        )\n    ) !== null\n  ) {\n    productStarts.push({\n      sequence:\n        Number.parseInt(\n          productStartMatch[1],\n          10\n        ),\n      name:\n        cleanText(\n          productStartMatch[2]\n        ),\n      start:\n        productStartMatch.index,\n      contentStart:\n        productStartRegex.lastIndex,\n    });\n  }\n\n  for (\n    let index = 0;\n    index < productStarts.length;\n    index++\n  ) {\n    const current =\n      productStarts[index];\n\n    const next =\n      productStarts[index + 1];\n\n    let end =\n      next?.start ??\n      orderSection.length;\n\n    const remainder =\n      orderSection.slice(\n        current.contentStart,\n        end\n      );\n\n    const summaryMatch =\n      remainder.match(\n        /\\n(?:Subtotal|Ongkos\\s+Kirim|Diskon\\s+Voucher\\s+Shopee|Biaya\\s+Layanan|Total\\s+Pembayaran)\\s*:/i\n      );\n\n    if (summaryMatch) {\n      end =\n        current.contentStart +\n        summaryMatch.index;\n    }\n\n    const segment =\n      orderSection.slice(\n        current.contentStart,\n        end\n      );\n\n    const qtyRaw =\n      firstCapture(\n        segment,\n        [\n          /(?:^|\\n)Jumlah\\s*:\\s*(\\d+)/i,\n        ]\n      );\n\n    const priceRaw =\n      moneyAfterLabel(\n        segment,\n        'Harga'\n      );\n\n    raw.products_raw.push({\n      product_sequence_raw:\n        current.sequence,\n      product_name_raw:\n        cleanText(\n          String(\n            current.name ?? ''\n          )\n            .replace(\n              /\\s+Variasi\\s*:.*$/i,\n              ''\n            )\n            .trim()\n        ),\n      product_qty_raw:\n        qtyRaw,\n      product_price_raw:\n        priceRaw,\n    });\n  }\n\n  if (raw.products_raw.length === 0) {\n    const fallbackName =\n      firstCapture(\n        orderSection,\n        [\n          /(?:^|\\n)(?:Produk|Nama\\s+Produk|Barang)\\s*:\\s*([^\\n]+)/i,\n        ]\n      );\n\n    const fallbackQty =\n      firstCapture(\n        orderSection,\n        [\n          /(?:^|\\n)Jumlah\\s*:\\s*(\\d+)/i,\n        ]\n      );\n\n    const fallbackPrice =\n      moneyAfterLabel(\n        orderSection,\n        'Harga'\n      );\n\n    if (\n      fallbackName ||\n      fallbackQty ||\n      fallbackPrice\n    ) {\n      raw.products_raw.push({\n        product_sequence_raw: 1,\n        product_name_raw:\n          fallbackName,\n        product_qty_raw:\n          fallbackQty,\n        product_price_raw:\n          fallbackPrice,\n      });\n    }\n  }\n\n  raw.recipient_name_raw =\n    firstCapture(\n      shippingSection,\n      [\n        /Nama\\s+Penerima\\s*:\\s*([^\\n]+)/i,\n      ]\n    );\n\n  raw.address_raw =\n    textAfterLabel(\n      shippingSection,\n      'Alamat(?:\\\\s+Pengiriman)?',\n      [\n        'Metode\\\\s+Pembayaran',\n        'Tanggal\\\\s+Pembayaran',\n        'Tanggal\\\\s+Konfirmasi\\\\s+COD',\n        'Total\\\\s+Dibayarkan',\n      ]\n    );\n\n  raw.subtotal_raw =\n    moneyAfterLabel(\n      orderSection,\n      'Subtotal'\n    );\n\n  raw.shipping_cost_raw =\n    moneyAfterLabel(\n      orderSection,\n      'Ongkos\\\\s+Kirim'\n    );\n\n  raw.voucher_discount_raw =\n    moneyAfterLabel(\n      orderSection,\n      'Diskon\\\\s+Voucher\\\\s+Shopee'\n    );\n\n  raw.service_fee_raw =\n    moneyAfterLabel(\n      orderSection,\n      'Biaya\\\\s+Layanan'\n    );\n\n  raw.total_payment_raw =\n    moneyAfterLabel(\n      orderSection,\n      'Total\\\\s+Pembayaran'\n    ) ??\n    moneyAfterLabel(\n      paymentSection,\n      'Total\\\\s+Pembayaran'\n    );\n\n  raw.source_status =\n    'shopee_order';\n}\n\n/**\n * ---------------------------------------------------\n * SHOPEEPAY PLN\n * ---------------------------------------------------\n */\nif (category === 'shopeepay_pln') {\n  raw.transaction_id_raw =\n    firstCapture(\n      input,\n      [\n        /(?:Nomor|No\\.?)\\s+Pesanan\\s*:?\\s*#?\\s*([A-Z0-9-]+)/i,\n      ]\n    );\n\n  const productRaw =\n    firstCapture(\n      input,\n      [\n        /(?:Produk|Jenis\\s+Transaksi)\\s*:?\\s*([^\\n|]+)/i,\n      ]\n    ) ??\n    (\n      /\\bPLN\\b/i.test(input)\n        ? 'PLN'\n        : null\n    );\n\n  if (productRaw) {\n    raw.products_raw.push({\n      product_sequence_raw: 1,\n      product_name_raw:\n        productRaw,\n      product_qty_raw: null,\n      product_price_raw: null,\n    });\n  }\n\n  raw.customer_number_raw =\n    firstCapture(\n      input,\n      [\n        /Nomor\\s+Pelanggan\\s*:?\\s*([0-9]+)/i,\n      ]\n    );\n\n  raw.customer_name_raw =\n    firstCapture(\n      input,\n      [\n        /Nama\\s+Pelanggan\\s*:?\\s*([^\\n|]+)/i,\n      ]\n    );\n\n  raw.transaction_date_raw =\n    firstCapture(\n      input,\n      [\n        /Tanggal\\s+Transaksi\\s*:?\\s*([^\\n|]+)/i,\n      ]\n    );\n\n  raw.token_number_raw =\n    firstCapture(\n      input,\n      [\n        /Nomor\\s+Token\\s*:?\\s*([0-9 \\-]{16,40})/i,\n      ]\n    );\n\n  raw.total_payment_raw =\n    firstCapture(\n      input,\n      [\n        /Total\\s+Pembayaran\\s*:?\\s*(Rp\\s*[\\d.,]+)/i,\n        /Total\\s+Dibayar(?:kan)?\\s*:?\\s*(Rp\\s*[\\d.,]+)/i,\n      ]\n    );\n\n  raw.source_status =\n    'successful';\n}\n\n/**\n * ---------------------------------------------------\n * TOKOPEDIA\n * ---------------------------------------------------\n */\nif (category === 'tokopedia_order') {\n  const lines =\n    input\n      .split('\\n')\n      .map(line => line.trim())\n      .filter(Boolean);\n\n  function findIndex(pattern, start = 0) {\n    for (\n      let index = start;\n      index < lines.length;\n      index++\n    ) {\n      if (pattern.test(lines[index])) {\n        return index;\n      }\n    }\n\n    return -1;\n  }\n\n  function nextValue(\n    index,\n    maxDistance = 3\n  ) {\n    if (index === -1) {\n      return null;\n    }\n\n    for (\n      let offset = 1;\n      offset <= maxDistance;\n      offset++\n    ) {\n      const candidate =\n        lines[index + offset];\n\n      if (candidate === undefined) {\n        break;\n      }\n\n      const cleaned =\n        stripMarkdownLink(candidate);\n\n      if (cleaned) {\n        return cleaned;\n      }\n    }\n\n    return null;\n  }\n\n  /**\n   * Tokopedia legacy invoice support.\n   *\n   * Visible forms supported:\n   * INV/20231014/MPL/3509801271\n   * [INV/20231014/MPL/3509801271](URL)\n   * [INV/20231014/MPL/](URL)3509801271\n   */\n  function visibleMarkdownText(value) {\n    return String(value ?? '')\n      .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')\n      .replace(/\\s+/g, ' ')\n      .trim();\n  }\n\n  function extractLegacyInvoice(value) {\n    const visible =\n      visibleMarkdownText(value);\n\n    const match =\n      visible.match(\n        /\\bINV\\s*\\/\\s*(\\d{8})\\s*\\/\\s*MPL\\s*\\/\\s*(\\d{6,30})\\b/i\n      );\n\n    if (!match) {\n      return null;\n    }\n\n    return {\n      invoice_date: match[1],\n      transaction_id: match[2],\n      full_invoice:\n        `INV/${match[1]}/MPL/${match[2]}`,\n    };\n  }\n\n  function legacyInvoiceDate(value) {\n    const raw = String(value ?? '');\n\n    if (!/^\\d{8}$/.test(raw)) {\n      return null;\n    }\n\n    return (\n      `${raw.slice(6, 8)}/` +\n      `${raw.slice(4, 6)}/` +\n      `${raw.slice(0, 4)}`\n    );\n  }\n\n  const legacyInvoice =\n    extractLegacyInvoice(input);\n\n  if (legacyInvoice) {\n    /**\n     * Keep FULL legacy Tokopedia invoice as transaction_id_raw.\n     *\n     * Example:\n     * INV/20231014/MPL/3509801271\n     */\n    raw.transaction_id_raw =\n      legacyInvoice.full_invoice;\n\n    raw.transaction_date_raw =\n      legacyInvoiceDate(\n        legacyInvoice.invoice_date\n      );\n  }\n\n  // Invoice\n  for (\n    let index = 0;\n    !raw.transaction_id_raw &&\n    index < lines.length;\n    index++\n  ) {\n    const line =\n      lines[index];\n\n    let match =\n      line.match(\n        /\\bNo\\.?\\s*Invoice\\s*:?\\s*(?:\\[\\s*)?(\\d{8,30})/i\n      );\n\n    if (!match) {\n      match =\n        line.match(\n          /\\bInvoice\\s*:?\\s*(?:\\[\\s*)?(\\d{8,30})/i\n        );\n    }\n\n    if (match?.[1]) {\n      raw.transaction_id_raw =\n        match[1];\n      break;\n    }\n\n    if (\n      /\\bNo\\.?\\s*Invoice\\s*:?\\s*$/i\n        .test(line)\n    ) {\n      for (\n        let offset = 1;\n        offset <= 3;\n        offset++\n      ) {\n        const candidate =\n          lines[index + offset];\n\n        if (!candidate) {\n          break;\n        }\n\n        const number =\n          candidate.match(\n            /\\b(\\d{8,30})\\b/\n          );\n\n        if (number?.[1]) {\n          raw.transaction_id_raw =\n            number[1];\n          break;\n        }\n      }\n    }\n\n    if (raw.transaction_id_raw) {\n      break;\n    }\n  }\n\n  // Store\n  let storeIndex = -1;\n\n  for (\n    let index = 0;\n    index < lines.length;\n    index++\n  ) {\n    const line =\n      lines[index];\n\n    const inline =\n      line.match(\n        /^Toko\\s*:\\s*(.+)$/i\n      );\n\n    if (\n      inline?.[1] &&\n      inline[1].trim()\n    ) {\n      raw.store_name_raw =\n        stripMarkdownLink(\n          inline[1]\n        );\n\n      storeIndex = index;\n      break;\n    }\n\n    if (\n      /^Toko\\s*:?\\s*$/i\n        .test(line)\n    ) {\n      storeIndex = index;\n      raw.store_name_raw =\n        nextValue(index, 3);\n      break;\n    }\n  }\n\n  // Product name + qty + price\n  let productNameRaw = null;\n  let productQtyRaw = null;\n  let productPriceRaw = null;\n\n  if (storeIndex !== -1) {\n    for (\n      let index = storeIndex + 1;\n      index <\n        Math.min(\n          lines.length,\n          storeIndex + 12\n        );\n      index++\n    ) {\n      const candidate =\n        stripMarkdownLink(\n          lines[index]\n        );\n\n      if (!candidate) {\n        continue;\n      }\n\n      if (\n        /^(?:Subtotal\\s+Harga\\s+Barang|Total\\s+Harga\\s+Barang|Ringkasan\\s+Pembayaran|Alamat\\s+Pengiriman|Detail\\s+Kurir|Tujuan\\s+Pengiriman)$/i\n          .test(candidate)\n      ) {\n        break;\n      }\n\n      if (\n        /^-?\\s*Rp\\s*[\\d.]+(?:,\\d+)?$/i\n          .test(candidate) ||\n        /^\\d+\\s*[xX]\\s*(?:Rp\\s*)?[\\d.]*$/i\n          .test(candidate) ||\n        /^Berat\\s*:/i.test(candidate) ||\n        /^Toko\\s*:/i.test(candidate) ||\n        /^https?:\\/\\//i.test(candidate)\n      ) {\n        continue;\n      }\n\n      if (\n        raw.store_name_raw &&\n        candidate.toLowerCase() ===\n          raw.store_name_raw.toLowerCase()\n      ) {\n        continue;\n      }\n\n      productNameRaw = candidate;\n\n      for (\n        let qIndex = index + 1;\n        qIndex <\n          Math.min(\n            lines.length,\n            index + 6\n          );\n        qIndex++\n      ) {\n        const qLine =\n          lines[qIndex];\n\n        const inlineQtyPrice =\n          qLine.match(\n            /^(\\d+)\\s*[xX]\\s*(Rp\\s*[\\d.]+(?:,\\d+)?)$/i\n          );\n\n        if (inlineQtyPrice) {\n          productQtyRaw =\n            inlineQtyPrice[1];\n\n          productPriceRaw =\n            inlineQtyPrice[2];\n\n          break;\n        }\n\n        const qtyOnly =\n          qLine.match(\n            /^(\\d+)\\s*[xX]\\s*$/i\n          );\n\n        if (qtyOnly) {\n          productQtyRaw =\n            qtyOnly[1];\n\n          for (\n            let pIndex = qIndex + 1;\n            pIndex <\n              Math.min(\n                lines.length,\n                qIndex + 4\n              );\n            pIndex++\n          ) {\n            const money =\n              moneyToken(\n                lines[pIndex]\n              );\n\n            if (money) {\n              productPriceRaw =\n                money;\n\n              break;\n            }\n          }\n\n          break;\n        }\n      }\n\n      break;\n    }\n  }\n\n  if (productNameRaw) {\n    raw.products_raw.push({\n      product_sequence_raw: 1,\n      product_name_raw:\n        productNameRaw,\n      product_qty_raw:\n        productQtyRaw,\n      product_price_raw:\n        productPriceRaw,\n    });\n  }\n\n  /**\n   * Completed template:\n   * labels first, then money values.\n   */\n  const completedLabels = [\n    {\n      key: 'subtotal_raw',\n      pattern:\n        /^Subtotal\\s+Harga\\s+Barang$/i,\n    },\n    {\n      key: 'seller_discount_raw',\n      pattern:\n        /^Diskon\\s+Barang\\s+dari\\s+Penjual$/i,\n    },\n    {\n      key: 'platform_discount_raw',\n      pattern:\n        /^Kupon\\s+Diskon\\s+Barang\\s+dari\\s+Platform$/i,\n    },\n    {\n      key: 'shipping_cost_raw',\n      pattern:\n        /^Total\\s+Ongkos\\s+Kirim$/i,\n    },\n    {\n      key: 'shipping_discount_raw',\n      pattern:\n        /^Kupon\\s+Diskon\\s+Ongkos\\s+Kirim(?:\\s+dari\\s+Platform)?$/i,\n    },\n    {\n      key: 'shipping_insurance_raw',\n      pattern:\n        /^Asuransi\\s+Pengiriman$/i,\n    },\n    {\n      key: 'cod_fee_raw',\n      pattern:\n        /^Biaya\\s+Bayar\\s+di\\s+Tempat$/i,\n    },\n  ];\n\n  const firstCompletedLabelIndex =\n    findIndex(\n      completedLabels[0].pattern\n    );\n\n  if (\n    firstCompletedLabelIndex !== -1\n  ) {\n    const foundLabels = [];\n    let scanIndex =\n      firstCompletedLabelIndex;\n\n    for (\n      const definition\n      of completedLabels\n    ) {\n      let foundIndex = -1;\n\n      for (\n        let index = scanIndex;\n        index <\n          Math.min(\n            lines.length,\n            firstCompletedLabelIndex +\n              15\n          );\n        index++\n      ) {\n        if (\n          definition.pattern\n            .test(lines[index])\n        ) {\n          foundIndex = index;\n          break;\n        }\n      }\n\n      if (foundIndex === -1) {\n        break;\n      }\n\n      foundLabels.push({\n        key:\n          definition.key,\n        index:\n          foundIndex,\n      });\n\n      scanIndex =\n        foundIndex + 1;\n    }\n\n    if (foundLabels.length > 0) {\n      const lastLabelIndex =\n        foundLabels[\n          foundLabels.length - 1\n        ].index;\n\n      const totalBelanjaIndex =\n        findIndex(\n          /^Total\\s+Belanja$/i,\n          lastLabelIndex + 1\n        );\n\n      const moneyEnd =\n        totalBelanjaIndex !== -1\n          ? totalBelanjaIndex\n          : Math.min(\n              lines.length,\n              lastLabelIndex + 15\n            );\n\n      const moneyValues = [];\n\n      for (\n        let index =\n          lastLabelIndex + 1;\n        index < moneyEnd;\n        index++\n      ) {\n        const value =\n          moneyToken(\n            lines[index]\n          );\n\n        if (value) {\n          moneyValues.push(value);\n        }\n      }\n\n      foundLabels.forEach(\n        (definition, index) => {\n          if (\n            moneyValues[index] !==\n            undefined\n          ) {\n            raw[definition.key] =\n              moneyValues[index];\n          }\n        }\n      );\n    }\n  }\n\n  function moneyImmediatelyAfter(\n    labelPattern,\n    maxDistance = 3\n  ) {\n    const index =\n      findIndex(labelPattern);\n\n    if (index === -1) {\n      return null;\n    }\n\n    // HTML-to-text may keep label and value on one row.\n    const sameLine =\n      moneyToken(lines[index]);\n\n    if (sameLine) {\n      return sameLine;\n    }\n\n    for (\n      let offset = 1;\n      offset <= maxDistance;\n      offset++\n    ) {\n      const candidate =\n        lines[index + offset];\n\n      if (!candidate) {\n        break;\n      }\n\n      const value =\n        moneyToken(candidate);\n\n      if (value) {\n        return value;\n      }\n    }\n\n    return null;\n  }\n\n  /**\n   * Tokopedia LEGACY payment format:\n   *\n   * Total Harga Barang   Rp25.000\n   * Ongkos Kirim         Rp8.000\n   * Asuransi Pengiriman  Rp200\n   * Total Belanja        Rp33.200\n   *\n   * The text representation can be:\n   * A) label/value adjacent, or\n   * B) several labels first, then several money values.\n   */\n\n  const legacyLabelDefinitions = [\n    {\n      key: 'subtotal_raw',\n      pattern: /^Total\\s+Harga\\s+Barang$/i,\n    },\n    {\n      key: 'shipping_cost_raw',\n      pattern: /^Ongkos\\s+Kirim$/i,\n    },\n    {\n      key: 'shipping_insurance_raw',\n      pattern: /^Asuransi\\s+Pengiriman$/i,\n    },\n  ];\n\n  const legacyFirstIndex =\n    findIndex(\n      legacyLabelDefinitions[0].pattern\n    );\n\n  if (legacyFirstIndex !== -1) {\n    /**\n     * First try same/near-line extraction,\n     * but never overwrite data already parsed by modern parser.\n     */\n    raw.subtotal_raw =\n      raw.subtotal_raw ??\n      moneyImmediatelyAfter(\n        /^Total\\s+Harga\\s+Barang$/i,\n        1\n      );\n\n    raw.shipping_cost_raw =\n      raw.shipping_cost_raw ??\n      moneyImmediatelyAfter(\n        /^Ongkos\\s+Kirim$/i,\n        1\n      );\n\n    raw.shipping_insurance_raw =\n      raw.shipping_insurance_raw ??\n      moneyImmediatelyAfter(\n        /^Asuransi\\s+Pengiriman$/i,\n        1\n      );\n\n    /**\n     * Fallback for grouped labels followed by grouped values.\n     */\n    if (\n      !raw.subtotal_raw ||\n      !raw.shipping_cost_raw ||\n      !raw.shipping_insurance_raw\n    ) {\n      const foundLegacyLabels = [];\n      let scanIndex = legacyFirstIndex;\n\n      for (const definition of legacyLabelDefinitions) {\n        let foundIndex = -1;\n\n        for (\n          let index = scanIndex;\n          index <\n            Math.min(\n              lines.length,\n              legacyFirstIndex + 12\n            );\n          index++\n        ) {\n          if (definition.pattern.test(lines[index])) {\n            foundIndex = index;\n            break;\n          }\n        }\n\n        if (foundIndex === -1) {\n          break;\n        }\n\n        foundLegacyLabels.push({\n          key: definition.key,\n          index: foundIndex,\n        });\n\n        scanIndex = foundIndex + 1;\n      }\n\n      if (foundLegacyLabels.length > 0) {\n        const lastLabelIndex =\n          foundLegacyLabels[\n            foundLegacyLabels.length - 1\n          ].index;\n\n        const totalBelanjaIndex =\n          findIndex(\n            /^Total\\s+Belanja$/i,\n            lastLabelIndex + 1\n          );\n\n        const legacyMoneyValues = [];\n\n        const end =\n          totalBelanjaIndex !== -1\n            ? totalBelanjaIndex\n            : Math.min(\n                lines.length,\n                lastLabelIndex + 8\n              );\n\n        for (\n          let index = lastLabelIndex + 1;\n          index < end;\n          index++\n        ) {\n          const money =\n            moneyToken(lines[index]);\n\n          if (money) {\n            legacyMoneyValues.push(money);\n          }\n        }\n\n        foundLegacyLabels.forEach(\n          (definition, index) => {\n            if (\n              !raw[definition.key] &&\n              legacyMoneyValues[index] !== undefined\n            ) {\n              raw[definition.key] =\n                legacyMoneyValues[index];\n            }\n          }\n        );\n      }\n    }\n  }\n\n  // Total payment\n  raw.total_payment_raw =\n    moneyImmediatelyAfter(\n      /^Total\\s+Belanja$/i\n    ) ??\n    moneyImmediatelyAfter(\n      /^Total\\s+Bayar$/i\n    );\n\n  // Checkout-success fallbacks\n  raw.subtotal_raw =\n    raw.subtotal_raw ??\n    moneyImmediatelyAfter(\n      /^Total\\s+Harga\\s+Barang$/i\n    ) ??\n    moneyImmediatelyAfter(\n      /^Total\\s+Harga(?:\\s+\\(\\d+\\s+Barang\\))?$/i\n    );\n\n  raw.platform_discount_raw =\n    raw.platform_discount_raw ??\n    moneyImmediatelyAfter(\n      /^Total\\s+Diskon\\s+Barang$/i\n    );\n\n  raw.shipping_cost_raw =\n    raw.shipping_cost_raw ??\n    moneyImmediatelyAfter(\n      /^Ongkos\\s+Kirim$/i\n    ) ??\n    moneyImmediatelyAfter(\n      /^Total\\s+Ongkos\\s+Kirim$/i\n    );\n\n  raw.shipping_insurance_raw =\n    raw.shipping_insurance_raw ??\n    moneyImmediatelyAfter(\n      /^Asuransi\\s+Pengiriman$/i\n    );\n\n  raw.cod_fee_raw =\n    raw.cod_fee_raw ??\n    moneyImmediatelyAfter(\n      /^Total\\s+Biaya\\s+COD$/i\n    );\n\n  // Received date\n  const receivedDateIndex =\n    findIndex(\n      /^Tanggal\\s+Terima$/i\n    );\n\n  if (receivedDateIndex !== -1) {\n    const candidate =\n      nextValue(\n        receivedDateIndex,\n        2\n      );\n\n    if (\n      candidate &&\n      /^\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\s+\\d{4}$/i\n        .test(candidate)\n    ) {\n      raw.received_date_raw =\n        candidate;\n    }\n  }\n\n  // Recipient + address from completed template\n  const destinationIndex =\n    findIndex(\n      /^Tujuan\\s+Pengiriman$/i\n    );\n\n  if (destinationIndex !== -1) {\n    const values = [];\n\n    for (\n      let index =\n        destinationIndex + 1;\n      index <\n        Math.min(\n          lines.length,\n          destinationIndex + 10\n        );\n      index++\n    ) {\n      const candidate =\n        stripMarkdownLink(\n          lines[index]\n        );\n\n      if (!candidate) {\n        continue;\n      }\n\n      if (\n        /^(?:Telp|Telepon|No\\.?\\s*Telepon)\\s*:/i\n          .test(candidate)\n      ) {\n        break;\n      }\n\n      if (\n        /^(?:Kamu\\s+mungkin|Lihat\\s+Semua|Top\\s+Up|Bayar\\s+Tagihan|Bayar\\s+Angsuran|E-mail\\s+ini|Email\\s+ini|Download\\s+Aplikasi|Ikuti\\s+Kami)$/i\n          .test(candidate)\n      ) {\n        break;\n      }\n\n      values.push(candidate);\n    }\n\n    if (values.length > 0) {\n      raw.recipient_name_raw =\n        values[0];\n\n      if (values.length > 1) {\n        raw.address_raw =\n          values\n            .slice(1)\n            .join(', ');\n      }\n    }\n  }\n\n  // Checkout-success fallback\n  if (\n    !raw.recipient_name_raw ||\n    !raw.address_raw\n  ) {\n    const addressIndex =\n      findIndex(\n        /^Alamat\\s+Pengiriman$/i\n      );\n\n    if (addressIndex !== -1) {\n      raw.recipient_name_raw =\n        raw.recipient_name_raw ??\n        nextValue(\n          addressIndex,\n          1\n        );\n\n      const addressCandidate =\n        nextValue(\n          addressIndex + 1,\n          1\n        );\n\n      if (\n        !raw.address_raw &&\n        addressCandidate\n      ) {\n        raw.address_raw =\n          addressCandidate;\n      }\n    }\n  }\n\n  if (raw.address_raw) {\n    raw.address_raw =\n      cleanText(\n        raw.address_raw\n          .replace(\n            /\\s*\\[Tokopedia\\s+Note:[\\s\\S]*?\\]\\s*/gi,\n            ' '\n          )\n          .replace(\n            /\\s+(?:Telp|Telepon|No\\.?\\s*Telepon)\\s*:[\\s\\S]*$/i,\n            ''\n          )\n          .replace(/\\s+,/g, ',')\n          .replace(/,\\s*,+/g, ', ')\n          .replace(/\\s+/g, ' ')\n          .trim()\n      );\n  }\n\n  raw.source_status =\n    $json.validation_status ??\n    null;\n}\n\nreturn {\n  json: {\n    gmail_message_id:\n      $json.gmail_message_id ?? null,\n\n    thread_id:\n      $json.thread_id ?? null,\n\n    subject:\n      $json.subject ?? null,\n\n    email_category:\n      $json.email_category ?? null,\n\n    market_place:\n      $json.market_place ?? null,\n\n    transaction_type:\n      $json.transaction_type ?? null,\n\n    ...raw,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1328,
+        112
+      ],
+      "id": "dc795bdb-c131-4cf7-a69d-8aa1bc2b3a37",
+      "name": "Script Extract Marketplace Order"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "/**\n * NORMALIZE MARKETPLACE ORDER - SCRIPT / NO AI\n *\n * Semua marketplace dipetakan ke schema universal.\n * Field tidak tersedia tetap null dan order parsial tetap dipertahankan.\n *\n * Mode: Run Once for Each Item\n */\n\nfunction cleanText(value) {\n  if (\n    value === null ||\n    value === undefined\n  ) {\n    return null;\n  }\n\n  const text =\n    String(value)\n      .normalize('NFKC')\n      .replace(/\\u00A0/g, ' ')\n      .replace(/\\s+/g, ' ')\n      .trim();\n\n  if (\n    !text ||\n    ['null', 'none', 'undefined']\n      .includes(\n        text.toLowerCase()\n      )\n  ) {\n    return null;\n  }\n\n  return text;\n}\n\nfunction moneyToInteger(value) {\n  const text =\n    cleanText(value);\n\n  if (!text) {\n    return null;\n  }\n\n  const match =\n    text.match(\n      /-?\\s*(?:Rp\\s*)?([\\d.]+(?:,\\d+)?)/i\n    );\n\n  if (!match?.[1]) {\n    return null;\n  }\n\n  const digits =\n    match[1]\n      .replace(/[^\\d]/g, '');\n\n  if (!digits) {\n    return null;\n  }\n\n  const parsed =\n    Number.parseInt(\n      digits,\n      10\n    );\n\n  return Number.isFinite(parsed)\n    ? parsed\n    : null;\n}\n\nfunction positiveMoney(value) {\n  const parsed =\n    moneyToInteger(value);\n\n  return parsed === null\n    ? null\n    : Math.abs(parsed);\n}\n\nfunction digitsOnly(value) {\n  const text =\n    cleanText(value);\n\n  if (!text) {\n    return null;\n  }\n\n  const digits =\n    text.replace(/[^\\d]/g, '');\n\n  return digits || null;\n}\n\nfunction normalizeDate(value) {\n  const text =\n    cleanText(value);\n\n  if (!text) {\n    return null;\n  }\n\n  const numericDate =\n    text.match(\n      /\\b\\d{1,2}\\/\\d{1,2}\\/\\d{4}\\s+\\d{1,2}:\\d{2}(?::\\d{2})?\\b/\n    );\n\n  if (numericDate) {\n    return numericDate[0];\n  }\n\n  const compactDate =\n    text.match(\n      /\\b(\\d{4})(\\d{2})(\\d{2})\\b/\n    );\n\n  if (compactDate) {\n    return (\n      `${compactDate[3]}/` +\n      `${compactDate[2]}/` +\n      `${compactDate[1]}`\n    );\n  }\n\n  const namedDate =\n    text.match(\n      /\\b\\d{1,2}\\s+[A-Za-zÀ-ÿ]{3,12}\\s+\\d{4}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?\\b/\n    );\n\n  return namedDate?.[0] ??\n    text;\n}\n\nlet transactionId =\n  cleanText(\n    $json.transaction_id_raw\n  );\n\nif (\n  $json.email_category ===\n    'shopee_order' &&\n  transactionId\n) {\n  transactionId =\n    transactionId\n      .replace(/^#/, '')\n      .toUpperCase();\n}\n\nif (\n  $json.email_category ===\n    'tokopedia_order' &&\n  transactionId\n) {\n  /**\n   * LEGACY:\n   * Keep complete invoice format.\n   *\n   * INV/20231014/MPL/3509801271\n   */\n  const legacy =\n    transactionId.match(\n      /INV\\s*\\/\\s*(\\d{8})\\s*\\/\\s*MPL\\s*\\/\\s*(\\d{6,30})/i\n    );\n\n  if (legacy) {\n    transactionId =\n      `INV/${legacy[1]}/MPL/${legacy[2]}`;\n  } else {\n    /**\n     * MODERN:\n     * Keep numeric invoice as-is.\n     */\n    transactionId =\n      transactionId\n        .match(/\\d{8,30}/)\n        ?.[0] ??\n      transactionId;\n  }\n}\n\nconst products =\n  Array.isArray(\n    $json.products_raw\n  )\n    ? $json.products_raw\n        .map((product) => {\n          const qtyText =\n            cleanText(\n              product?.product_qty_raw\n            );\n\n          let qty = null;\n\n          if (qtyText) {\n            const qtyMatch =\n              qtyText.match(/\\d+/);\n\n            if (qtyMatch) {\n              const parsedQty =\n                Number.parseInt(\n                  qtyMatch[0],\n                  10\n                );\n\n              qty =\n                Number.isFinite(\n                  parsedQty\n                )\n                  ? parsedQty\n                  : null;\n            }\n          }\n\n          const sequenceRaw =\n            product?.product_sequence_raw;\n\n          let sequence = null;\n\n          if (\n            sequenceRaw !== null &&\n            sequenceRaw !== undefined &&\n            String(sequenceRaw).trim() !== ''\n          ) {\n            const parsedSequence =\n              Number.parseInt(\n                String(sequenceRaw),\n                10\n              );\n\n            sequence =\n              Number.isFinite(parsedSequence)\n                ? parsedSequence\n                : null;\n          }\n\n          return {\n            product_sequence:\n              sequence,\n\n            product_name:\n              cleanText(\n                product?.product_name_raw\n              ),\n\n            product_qty:\n              qty,\n\n            product_price:\n              moneyToInteger(\n                product?.product_price_raw\n              ),\n          };\n        })\n        .filter((product) =>\n          product.product_name ||\n          product.product_qty !== null ||\n          product.product_price !== null\n        )\n    : [];\n\nreturn {\n  json: {\n    gmail_message_id:\n      $json.gmail_message_id ?? null,\n\n    thread_id:\n      $json.thread_id ?? null,\n\n    subject:\n      $json.subject ?? null,\n\n    email_category:\n      $json.email_category ?? null,\n\n    market_place:\n      $json.market_place ?? null,\n\n    transaction_type:\n      $json.transaction_type ?? null,\n\n    transaction_id:\n      transactionId,\n\n    transaction_date:\n      normalizeDate(\n        $json.transaction_date_raw\n      ),\n\n    store_name:\n      cleanText(\n        $json.store_name_raw\n      ),\n\n    recipient_name:\n      cleanText(\n        $json.recipient_name_raw\n      ),\n\n    address:\n      cleanText(\n        $json.address_raw\n      ),\n\n    products,\n\n    subtotal:\n      moneyToInteger(\n        $json.subtotal_raw\n      ),\n\n    seller_discount:\n      positiveMoney(\n        $json.seller_discount_raw\n      ),\n\n    platform_discount:\n      positiveMoney(\n        $json.platform_discount_raw\n      ),\n\n    shipping_cost:\n      moneyToInteger(\n        $json.shipping_cost_raw\n      ),\n\n    shipping_discount:\n      positiveMoney(\n        $json.shipping_discount_raw\n      ),\n\n    shipping_insurance:\n      moneyToInteger(\n        $json.shipping_insurance_raw\n      ),\n\n    cod_fee:\n      moneyToInteger(\n        $json.cod_fee_raw\n      ),\n\n    voucher_discount:\n      positiveMoney(\n        $json.voucher_discount_raw\n      ),\n\n    service_fee:\n      moneyToInteger(\n        $json.service_fee_raw\n      ),\n\n    total_payment:\n      moneyToInteger(\n        $json.total_payment_raw\n      ),\n\n    received_date:\n      normalizeDate(\n        $json.received_date_raw\n      ),\n\n    customer_number:\n      digitsOnly(\n        $json.customer_number_raw\n      ),\n\n    customer_name:\n      cleanText(\n        $json.customer_name_raw\n      ),\n\n    token_number:\n      digitsOnly(\n        $json.token_number_raw\n      ),\n\n    source_status:\n      $json.source_status ?? null,\n\n    is_valid: true,\n\n    extraction_status:\n      'script_extracted',\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1104,
+        112
+      ],
+      "id": "d87e6999-70cc-4634-801c-b766f3f98a4b",
+      "name": "Normalize Marketplace Order"
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * DEDUPLICATE MARKETPLACE ORDERS v2 - CONSERVATIVE / AUDITABLE\n *\n * Main rule:\n * Cross-email merge is allowed ONLY when a strong unique key exists.\n *\n * Strong keys:\n * 1) Shopee/Tokopedia/ShopeePay transaction_id\n * 2) ShopeePay PLN token_number when transaction_id is unavailable\n *\n * If neither is available:\n * DO NOT merge using store/date/recipient/amount fingerprints.\n * Keep the email unique using gmail_message_id.\n *\n * This prevents false-positive merging of real separate orders.\n *\n * Mode: Run Once for All Items\n */\n\nconst items = $input.all();\n\nfunction isEmpty(value) {\n  if (\n    value === null ||\n    value === undefined\n  ) {\n    return true;\n  }\n\n  const text =\n    String(value)\n      .trim()\n      .toLowerCase();\n\n  return [\n    '',\n    'null',\n    'none',\n    'undefined',\n    'nan',\n  ].includes(text);\n}\n\nfunction norm(value) {\n  return isEmpty(value)\n    ? ''\n    : String(value)\n        .normalize('NFKC')\n        .replace(/\\s+/g, ' ')\n        .trim()\n        .toLowerCase();\n}\n\nfunction validTransactionId(row) {\n  const value =\n    String(row.transaction_id ?? '')\n      .trim();\n\n  if (!value) {\n    return null;\n  }\n\n  if (\n    row.email_category ===\n    'tokopedia_order'\n  ) {\n    /**\n     * MODERN:\n     * 579741752740513742\n     *\n     * LEGACY:\n     * INV/20231014/MPL/3509801271\n     */\n    const modernInvoice =\n      /^\\d{8,30}$/\n        .test(value);\n\n    const legacyInvoice =\n      /^INV\\/\\d{8}\\/MPL\\/\\d{6,30}$/i\n        .test(value);\n\n    return (\n      modernInvoice ||\n      legacyInvoice\n    )\n      ? value.toUpperCase()\n      : null;\n  }\n\n  if (\n    row.email_category ===\n    'shopee_order'\n  ) {\n    return /^[A-Z0-9-]{8,40}$/i\n      .test(value)\n        ? value.toUpperCase()\n        : null;\n  }\n\n  if (\n    row.email_category ===\n    'shopeepay_pln'\n  ) {\n    return /^[A-Z0-9-]{6,50}$/i\n      .test(value)\n        ? value.toUpperCase()\n        : null;\n  }\n\n  return value;\n}\n\nfunction validTokenNumber(row) {\n  if (\n    row.email_category !==\n    'shopeepay_pln'\n  ) {\n    return null;\n  }\n\n  const digits =\n    String(row.token_number ?? '')\n      .replace(/\\D/g, '');\n\n  return digits.length >= 16\n    ? digits\n    : null;\n}\n\nfunction buildStrongKey(\n  row,\n  index\n) {\n  const marketplace =\n    norm(row.market_place);\n\n  const transactionId =\n    validTransactionId(row);\n\n  if (transactionId) {\n    return {\n      key:\n        `transaction:${marketplace}:${norm(transactionId)}`,\n\n      type:\n        'transaction_id',\n\n      safe:\n        true,\n    };\n  }\n\n  const token =\n    validTokenNumber(row);\n\n  if (token) {\n    return {\n      key:\n        `token:${marketplace}:${token}`,\n\n      type:\n        'pln_token_number',\n\n      safe:\n        true,\n    };\n  }\n\n  /**\n   * No weak business fingerprint here.\n   * A missing strong key must remain its own email.\n   */\n  const gmailId =\n    norm(row.gmail_message_id);\n\n  return {\n    key:\n      `gmail:${gmailId || index}`,\n\n    type:\n      'gmail_message_id_fallback',\n\n    safe:\n      false,\n  };\n}\n\nfunction score(row) {\n  const fields = [\n    'transaction_id',\n    'transaction_date',\n    'store_name',\n    'recipient_name',\n    'address',\n    'subtotal',\n    'seller_discount',\n    'platform_discount',\n    'shipping_cost',\n    'shipping_discount',\n    'shipping_insurance',\n    'cod_fee',\n    'voucher_discount',\n    'service_fee',\n    'total_payment',\n    'received_date',\n    'customer_number',\n    'customer_name',\n    'token_number',\n  ];\n\n  let value =\n    fields.reduce(\n      (sum, field) =>\n        sum +\n        (\n          isEmpty(row[field])\n            ? 0\n            : 1\n        ),\n      0\n    );\n\n  const products =\n    Array.isArray(row.products)\n      ? row.products\n      : [];\n\n  value +=\n    products.filter(\n      product =>\n        !isEmpty(\n          product?.product_name\n        )\n    ).length * 2;\n\n  /**\n   * For the same Tokopedia invoice,\n   * completed email is preferred over checkout-success email.\n   */\n  if (\n    row.market_place === 'Tokopedia' &&\n    row.source_status === 'completed'\n  ) {\n    value += 100;\n  } else if (\n    row.market_place === 'Tokopedia' &&\n    row.source_status === 'successful'\n  ) {\n    value += 20;\n  }\n\n  return value;\n}\n\nfunction first(records, field) {\n  for (const record of records) {\n    if (!isEmpty(record[field])) {\n      return record[field];\n    }\n  }\n\n  return null;\n}\n\nconst groups =\n  new Map();\n\nitems.forEach(\n  (item, index) => {\n    const row =\n      item.json ?? {};\n\n    if (row.is_valid !== true) {\n      return;\n    }\n\n    const keyInfo =\n      buildStrongKey(\n        row,\n        index\n      );\n\n    if (!groups.has(keyInfo.key)) {\n      groups.set(\n        keyInfo.key,\n        {\n          keyInfo,\n          records: [],\n        }\n      );\n    }\n\n    groups\n      .get(keyInfo.key)\n      .records\n      .push(row);\n  }\n);\n\nconst output = [];\n\nfor (\n  const [groupKey, group]\n  of groups.entries()\n) {\n  const sorted =\n    [...group.records]\n      .sort(\n        (a, b) =>\n          score(b) -\n          score(a)\n      );\n\n  const sourceEmailIds =\n    [...new Set(\n      sorted\n        .map(record =>\n          String(\n            record.gmail_message_id ??\n            ''\n          ).trim()\n        )\n        .filter(Boolean)\n    )];\n\n  const sourceSubjects =\n    [...new Set(\n      sorted\n        .map(record =>\n          String(\n            record.subject ??\n            ''\n          ).trim()\n        )\n        .filter(Boolean)\n    )];\n\n  const merged = {\n    gmail_message_id:\n      first(\n        sorted,\n        'gmail_message_id'\n      ),\n\n    thread_id:\n      first(\n        sorted,\n        'thread_id'\n      ),\n\n    subject:\n      first(\n        sorted,\n        'subject'\n      ),\n\n    email_category:\n      first(\n        sorted,\n        'email_category'\n      ),\n\n    market_place:\n      first(\n        sorted,\n        'market_place'\n      ),\n\n    transaction_type:\n      first(\n        sorted,\n        'transaction_type'\n      ),\n\n    transaction_id:\n      first(\n        sorted,\n        'transaction_id'\n      ),\n\n    transaction_date:\n      first(\n        sorted,\n        'transaction_date'\n      ),\n\n    store_name:\n      first(\n        sorted,\n        'store_name'\n      ),\n\n    recipient_name:\n      first(\n        sorted,\n        'recipient_name'\n      ),\n\n    address:\n      first(\n        sorted,\n        'address'\n      ),\n\n    subtotal:\n      first(\n        sorted,\n        'subtotal'\n      ),\n\n    seller_discount:\n      first(\n        sorted,\n        'seller_discount'\n      ),\n\n    platform_discount:\n      first(\n        sorted,\n        'platform_discount'\n      ),\n\n    shipping_cost:\n      first(\n        sorted,\n        'shipping_cost'\n      ),\n\n    shipping_discount:\n      first(\n        sorted,\n        'shipping_discount'\n      ),\n\n    shipping_insurance:\n      first(\n        sorted,\n        'shipping_insurance'\n      ),\n\n    cod_fee:\n      first(\n        sorted,\n        'cod_fee'\n      ),\n\n    voucher_discount:\n      first(\n        sorted,\n        'voucher_discount'\n      ),\n\n    service_fee:\n      first(\n        sorted,\n        'service_fee'\n      ),\n\n    total_payment:\n      first(\n        sorted,\n        'total_payment'\n      ),\n\n    received_date:\n      first(\n        sorted,\n        'received_date'\n      ),\n\n    customer_number:\n      first(\n        sorted,\n        'customer_number'\n      ),\n\n    customer_name:\n      first(\n        sorted,\n        'customer_name'\n      ),\n\n    token_number:\n      first(\n        sorted,\n        'token_number'\n      ),\n\n    source_status:\n      first(\n        sorted,\n        'source_status'\n      ),\n\n    products: [],\n\n    is_valid: true,\n\n    /**\n     * AUDIT FIELDS.\n     * They are internal and later stripped by Edit Fields.\n     */\n    dedupe_group_key:\n      groupKey,\n\n    dedupe_key_type:\n      group.keyInfo.type,\n\n    dedupe_safe_key:\n      group.keyInfo.safe,\n\n    source_email_count:\n      sorted.length,\n\n    duplicate_email_count:\n      Math.max(\n        sorted.length - 1,\n        0\n      ),\n\n    merged_from_multiple_emails:\n      sorted.length > 1,\n\n    source_email_ids:\n      sourceEmailIds,\n\n    source_subjects:\n      sourceSubjects,\n  };\n\n  /**\n   * Product merge.\n   *\n   * If product sequence exists, it becomes the stable identity\n   * within the order. This prevents two distinct product rows from\n   * being collapsed merely because name/qty/price happen to match.\n   */\n  const productMap =\n    new Map();\n\n  for (const record of sorted) {\n    const products =\n      Array.isArray(record.products)\n        ? record.products\n        : [];\n\n    products.forEach(\n      (product, productIndex) => {\n        const sequence =\n          Number.isFinite(\n            Number(\n              product?.product_sequence\n            )\n          )\n            ? Number(\n                product.product_sequence\n              )\n            : null;\n\n        const name =\n          isEmpty(\n            product?.product_name\n          )\n            ? null\n            : String(\n                product.product_name\n              ).trim();\n\n        const qty =\n          isEmpty(\n            product?.product_qty\n          )\n            ? null\n            : product.product_qty;\n\n        const price =\n          isEmpty(\n            product?.product_price\n          )\n            ? null\n            : product.product_price;\n\n        if (\n          !name &&\n          qty === null &&\n          price === null\n        ) {\n          return;\n        }\n\n        const key =\n          sequence !== null\n            ? `sequence:${sequence}`\n            : [\n                'content',\n                norm(name),\n                norm(qty),\n                norm(price),\n              ].join('|');\n\n        const candidate = {\n          product_sequence:\n            sequence,\n\n          product_name:\n            name,\n\n          product_qty:\n            qty,\n\n          product_price:\n            price,\n\n          __first_position:\n            sequence ??\n            productIndex + 1,\n        };\n\n        if (!productMap.has(key)) {\n          productMap.set(\n            key,\n            candidate\n          );\n\n          return;\n        }\n\n        /**\n         * Same sequence across status emails:\n         * fill missing values only, never overwrite real values.\n         */\n        const existing =\n          productMap.get(key);\n\n        if (\n          isEmpty(existing.product_name) &&\n          !isEmpty(candidate.product_name)\n        ) {\n          existing.product_name =\n            candidate.product_name;\n        }\n\n        if (\n          isEmpty(existing.product_qty) &&\n          !isEmpty(candidate.product_qty)\n        ) {\n          existing.product_qty =\n            candidate.product_qty;\n        }\n\n        if (\n          isEmpty(existing.product_price) &&\n          !isEmpty(candidate.product_price)\n        ) {\n          existing.product_price =\n            candidate.product_price;\n        }\n      }\n    );\n  }\n\n  merged.products =\n    [...productMap.values()]\n      .sort(\n        (a, b) =>\n          a.__first_position -\n          b.__first_position\n      )\n      .map(\n        ({\n          __first_position,\n          ...product\n        }) => product\n      );\n\n  output.push({\n    json: merged,\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -880,
+        112
+      ],
+      "id": "15d5eb12-3f14-44f5-acd0-4d2a9acf386e",
+      "name": "Deduplicate Marketplace Orders"
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * FLATTEN MARKETPLACE ORDER PRODUCTS v2\n *\n * One unique order becomes one row per real product.\n * If product data is unavailable, the order still gets one row.\n *\n * Internal audit fields are preserved until Final Deduplicate,\n * then stripped by Edit Fields.\n *\n * Mode: Run Once for All Items\n */\n\nconst inputItems = $input.all();\nconst outputRows = [];\n\nfor (\n  const [itemIndex, item]\n  of inputItems.entries()\n) {\n  const source =\n    item.json ?? {};\n\n  if (source.is_valid !== true) {\n    continue;\n  }\n\n  let products =\n    Array.isArray(source.products)\n      ? source.products\n      : [];\n\n  if (products.length === 0) {\n    products = [\n      {\n        product_sequence: null,\n        product_name: null,\n        product_qty: null,\n        product_price: null,\n      },\n    ];\n  }\n\n  for (\n    const [productIndex, product]\n    of products.entries()\n  ) {\n    const sequence =\n      product?.product_sequence ??\n      (\n        source.email_category ===\n          'shopeepay_pln' &&\n        !product?.product_name\n          ? null\n          : productIndex + 1\n      );\n\n    outputRows.push({\n      json: {\n        market_place:\n          source.market_place ?? null,\n\n        transaction_type:\n          source.transaction_type ?? null,\n\n        transaction_id:\n          source.transaction_id ?? null,\n\n        transaction_date:\n          source.transaction_date ?? null,\n\n        store_name:\n          source.store_name ?? null,\n\n        product_sequence:\n          sequence,\n\n        product_name:\n          product?.product_name ?? null,\n\n        product_qty:\n          product?.product_qty ?? null,\n\n        product_price:\n          product?.product_price ?? null,\n\n        customer_number:\n          source.customer_number ?? null,\n\n        customer_name:\n          source.customer_name ?? null,\n\n        token_number:\n          source.token_number ?? null,\n\n        recipient_name:\n          source.recipient_name ?? null,\n\n        address:\n          source.address ?? null,\n\n        subtotal:\n          source.subtotal ?? null,\n\n        seller_discount:\n          source.seller_discount ?? null,\n\n        platform_discount:\n          source.platform_discount ?? null,\n\n        shipping_cost:\n          source.shipping_cost ?? null,\n\n        shipping_discount:\n          source.shipping_discount ?? null,\n\n        shipping_insurance:\n          source.shipping_insurance ?? null,\n\n        cod_fee:\n          source.cod_fee ?? null,\n\n        voucher_discount:\n          source.voucher_discount ?? null,\n\n        service_fee:\n          source.service_fee ?? null,\n\n        total_payment:\n          source.total_payment ?? null,\n\n        received_date:\n          source.received_date ?? null,\n\n        /**\n         * INTERNAL AUDIT / IDENTITY\n         */\n        _gmail_message_id:\n          source.gmail_message_id ?? null,\n\n        _dedupe_group_key:\n          source.dedupe_group_key ?? null,\n\n        _dedupe_key_type:\n          source.dedupe_key_type ?? null,\n\n        _dedupe_safe_key:\n          source.dedupe_safe_key ?? null,\n\n        _source_email_count:\n          source.source_email_count ?? 1,\n\n        _source_email_ids:\n          source.source_email_ids ?? [],\n      },\n\n      pairedItem: {\n        item: itemIndex,\n      },\n    });\n  }\n}\n\nreturn outputRows;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -672,
+        112
+      ],
+      "id": "254ae619-d1e7-4138-9e76-510ad1983b6f",
+      "name": "Flatten Marketplace Order Products"
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * FINAL DEDUPLICATE MARKETPLACE ORDER ROWS v2\n *\n * Exact row-level safety only.\n *\n * Order identity:\n * - strong transaction key if available;\n * - otherwise the conservative dedupe group key, which is based on\n *   gmail_message_id when a strong key was unavailable.\n *\n * No cross-email business fingerprint fallback.\n *\n * Mode: Run Once for All Items\n */\n\nconst inputItems =\n  $input.all();\n\nfunction norm(value) {\n  if (\n    value === null ||\n    value === undefined\n  ) {\n    return '';\n  }\n\n  const text =\n    String(value)\n      .normalize('NFKC')\n      .replace(/\\u00A0/g, ' ')\n      .replace(/\\s+/g, ' ')\n      .trim()\n      .toLowerCase();\n\n  if (\n    [\n      '',\n      'null',\n      'none',\n      'undefined',\n    ].includes(text)\n  ) {\n    return '';\n  }\n\n  return text;\n}\n\nconst seen =\n  new Set();\n\nconst output =\n  [];\n\nfor (\n  const [index, item]\n  of inputItems.entries()\n) {\n  const row =\n    item.json ?? {};\n\n  const transactionId =\n    norm(row.transaction_id);\n\n  const orderIdentity =\n    transactionId\n      ? [\n          'transaction',\n          norm(row.market_place),\n          transactionId,\n        ].join('|')\n      : (\n          norm(\n            row._dedupe_group_key\n          ) ||\n          `gmail:${norm(row._gmail_message_id) || index}`\n        );\n\n  const key = [\n    orderIdentity,\n    norm(row.product_sequence),\n    norm(row.product_name),\n    norm(row.product_qty),\n    norm(row.product_price),\n  ].join('|');\n\n  if (seen.has(key)) {\n    continue;\n  }\n\n  seen.add(key);\n\n  output.push({\n    json: {\n      ...row,\n\n      row_dedupe_key:\n        key,\n    },\n\n    pairedItem: {\n      item: index,\n    },\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        112
+      ],
+      "id": "758a23af-8e20-4c7b-a866-6322e5058886",
+      "name": "Final Deduplicate Marketplace Order Rows"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{\n{\n  \"Market Place\": $json.market_place ?? null,\n  transaction_type: $json.transaction_type ?? null,\n  transaction_id: $json.transaction_id ?? null,\n  transaction_date: $json.transaction_date ?? null,\n  store_name: $json.store_name ?? null,\n  product_sequence: $json.product_sequence ?? null,\n  product_name: $json.product_name ?? null,\n  product_qty: $json.product_qty ?? null,\n  product_price: $json.product_price ?? null,\n  customer_number: $json.customer_number ?? null,\n  customer_name: $json.customer_name ?? null,\n  token_number: $json.token_number ?? null,\n  recipient_name: $json.recipient_name ?? null,\n  address: $json.address ?? null,\n  subtotal: $json.subtotal ?? null,\n  seller_discount: $json.seller_discount ?? null,\n  platform_discount: $json.platform_discount ?? null,\n  shipping_cost: $json.shipping_cost ?? null,\n  shipping_discount: $json.shipping_discount ?? null,\n  shipping_insurance: $json.shipping_insurance ?? null,\n  cod_fee: $json.cod_fee ?? null,\n  voucher_discount: $json.voucher_discount ?? null,\n  service_fee: $json.service_fee ?? null,\n  total_payment: $json.total_payment ?? null,\n  received_date: $json.received_date ?? null\n}\n}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -224,
+        112
+      ],
+      "id": "d3dd51fb-c016-4584-a4d0-923aca033071",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "options": {
+          "fileName": "={{ 'Marketplace Orders Combined - ' + $now.setZone('Asia/Jakarta').toFormat('yyyy-LL-dd_HH-mm-ss') + '.csv' }}",
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        16,
+        224
+      ],
+      "id": "d11a82dd-a30c-4cc0-b231-98c4c6382488",
+      "name": "Convert Marketplace Orders CSV"
+    },
+    {
+      "parameters": {
+        "name": "={{ $binary.data.fileName }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "root",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        256,
+        224
+      ],
+      "id": "18df41c4-b3e4-4743-b741-abb9e6282a1c",
+      "name": "Upload Marketplace Orders CSV",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "jJEFQdLWnyIgdPwm",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MARKETPLACE_ORDER_API_URL || 'http://host.docker.internal:3000/api/transactions/bulk' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        16,
+        -16
+      ],
+      "id": "f0aaf8a1-a355-4d63-ad67-09996b343f98",
+      "name": "POST Marketplace Order API",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * DEDUPLICATE GMAIL MESSAGE IDS\n *\n * Pengaman setelah query dipecah menjadi\n * banyak sender/date chunks.\n *\n * Hanya satu message ID yang diteruskan\n * ke Get Full Email.\n */\n\nconst items =\n  $input.all();\n\nconst seen =\n  new Set();\n\nconst output =\n  [];\n\nfor (\n  const [index, item]\n  of items.entries()\n) {\n  const row =\n    item.json ?? {};\n\n  const messageId =\n    String(\n      row.id ??\n      row.messageId ??\n      ''\n    ).trim();\n\n  if (!messageId) {\n    continue;\n  }\n\n  if (seen.has(messageId)) {\n    continue;\n  }\n\n  seen.add(messageId);\n\n  output.push({\n    json: row,\n    pairedItem: {\n      item: index,\n    },\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2720,
+        128
+      ],
+      "id": "efaa4ea7-d0e8-4534-ba89-970ab39785db",
+      "name": "Deduplicate Gmail Message IDs"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "/**\n * AUDIT REJECTED MARKETPLACE EMAILS\n *\n * Side branch only. Does not feed CSV.\n */\n\nreturn $input.all().map((item, index) => {\n  const row = item.json ?? {};\n\n  return {\n    json: {\n      gmail_message_id:\n        row.gmail_message_id ?? null,\n\n      subject:\n        row.subject ?? null,\n\n      from:\n        row.from ?? null,\n\n      email_category:\n        row.email_category ?? null,\n\n      validation_status:\n        row.validation_status ?? null,\n\n      rejection_reason:\n        row.rejection_reason ?? null,\n\n      order_evidence:\n        row.order_evidence ?? {},\n\n      audit_index:\n        index,\n    },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1568,
+        432
+      ],
+      "id": "4b29abb6-d66a-471b-8297-79f110456101",
+      "name": "Audit Rejected Marketplace Emails"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "/**\n * AUDIT NORMALIZED ORDERS\n *\n * Shows whether the normalized emails have safe unique keys\n * before deduplication.\n *\n * Side branch only.\n */\n\nconst items = $input.all();\n\nfunction empty(value) {\n  return (\n    value === null ||\n    value === undefined ||\n    String(value).trim() === ''\n  );\n}\n\nconst byCategory = {};\nlet strongTransactionIdCount = 0;\nlet plnTokenFallbackCount = 0;\nlet noStrongKeyCount = 0;\n\nconst noStrongKeyExamples = [];\n\nfor (const item of items) {\n  const row = item.json ?? {};\n  const category =\n    row.email_category ?? 'unknown';\n\n  byCategory[category] =\n    (byCategory[category] ?? 0) + 1;\n\n  if (!empty(row.transaction_id)) {\n    strongTransactionIdCount++;\n    continue;\n  }\n\n  if (\n    category === 'shopeepay_pln' &&\n    !empty(row.token_number)\n  ) {\n    plnTokenFallbackCount++;\n    continue;\n  }\n\n  noStrongKeyCount++;\n\n  if (\n    noStrongKeyExamples.length < 20\n  ) {\n    noStrongKeyExamples.push({\n      gmail_message_id:\n        row.gmail_message_id ?? null,\n\n      subject:\n        row.subject ?? null,\n\n      market_place:\n        row.market_place ?? null,\n\n      transaction_id:\n        row.transaction_id ?? null,\n\n      token_number:\n        row.token_number ?? null,\n    });\n  }\n}\n\nreturn [\n  {\n    json: {\n      normalized_email_count:\n        items.length,\n\n      by_category:\n        byCategory,\n\n      strong_transaction_id_count:\n        strongTransactionIdCount,\n\n      pln_token_fallback_count:\n        plnTokenFallbackCount,\n\n      no_strong_key_count:\n        noStrongKeyCount,\n\n      no_strong_key_examples:\n        noStrongKeyExamples,\n\n      invariant:\n        strongTransactionIdCount +\n        plnTokenFallbackCount +\n        noStrongKeyCount ===\n        items.length,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1040,
+        432
+      ],
+      "id": "1bc1cd6e-df8f-48f6-ae7f-608e9fd1b15c",
+      "name": "Audit Normalized Order Keys"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "/**\n * AUDIT DEDUPLICATION RECONCILIATION\n *\n * Critical invariant:\n * SUM(source_email_count) after order-level dedupe\n * must equal valid normalized email count before dedupe.\n *\n * If 39 valid emails -> 23 unique orders and\n * SUM(source_email_count) = 39:\n * no valid email was lost; emails were merged into orders.\n *\n * Side branch only.\n */\n\nconst items = $input.all();\n\nlet sourceEmailCount = 0;\nlet mergedGroupCount = 0;\nlet mergedAwayEmailCount = 0;\nlet unsafeFallbackGroupCount = 0;\n\nconst mergedGroups = [];\nconst fallbackGroups = [];\n\nfor (const item of items) {\n  const row = item.json ?? {};\n\n  const count =\n    Number(row.source_email_count ?? 1);\n\n  sourceEmailCount += count;\n\n  if (count > 1) {\n    mergedGroupCount++;\n    mergedAwayEmailCount +=\n      count - 1;\n\n    mergedGroups.push({\n      market_place:\n        row.market_place ?? null,\n\n      transaction_id:\n        row.transaction_id ?? null,\n\n      dedupe_group_key:\n        row.dedupe_group_key ?? null,\n\n      dedupe_key_type:\n        row.dedupe_key_type ?? null,\n\n      source_email_count:\n        count,\n\n      source_email_ids:\n        row.source_email_ids ?? [],\n\n      source_subjects:\n        row.source_subjects ?? [],\n    });\n  }\n\n  if (\n    row.dedupe_safe_key !== true\n  ) {\n    unsafeFallbackGroupCount++;\n\n    if (\n      fallbackGroups.length < 20\n    ) {\n      fallbackGroups.push({\n        gmail_message_id:\n          row.gmail_message_id ?? null,\n\n        subject:\n          row.subject ?? null,\n\n        market_place:\n          row.market_place ?? null,\n\n        transaction_id:\n          row.transaction_id ?? null,\n\n        dedupe_group_key:\n          row.dedupe_group_key ?? null,\n\n        dedupe_key_type:\n          row.dedupe_key_type ?? null,\n      });\n    }\n  }\n}\n\nreturn [\n  {\n    json: {\n      unique_order_count:\n        items.length,\n\n      represented_valid_email_count:\n        sourceEmailCount,\n\n      merged_group_count:\n        mergedGroupCount,\n\n      emails_merged_into_existing_orders:\n        mergedAwayEmailCount,\n\n      unsafe_fallback_group_count:\n        unsafeFallbackGroupCount,\n\n      merged_groups:\n        mergedGroups,\n\n      fallback_groups:\n        fallbackGroups,\n\n      note:\n        'represented_valid_email_count must match the number of normalized valid emails before dedupe',\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -800,
+        432
+      ],
+      "id": "ccd9b5ae-c5a6-4f92-ba5d-2e32a0ba42a7",
+      "name": "Audit Deduplication Reconciliation"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Combined Gmail Search Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Combined Gmail Search Query": {
+      "main": [
+        [
+          {
+            "node": "Get List Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get List Email": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Gmail Message IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Full Email": {
+      "main": [
+        [
+          {
+            "node": "Get Body Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Body Email": {
+      "main": [
+        [
+          {
+            "node": "Clean Marketplace Email Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Marketplace Email Content": {
+      "main": [
+        [
+          {
+            "node": "Validate Marketplace Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Marketplace Email": {
+      "main": [
+        [
+          {
+            "node": "Only Valid Marketplace Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only Valid Marketplace Emails": {
+      "main": [
+        [
+          {
+            "node": "Prepare Compact Marketplace Email Sections",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Audit Rejected Marketplace Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Compact Marketplace Email Sections": {
+      "main": [
+        [
+          {
+            "node": "Script Extract Marketplace Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Script Extract Marketplace Order": {
+      "main": [
+        [
+          {
+            "node": "Normalize Marketplace Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Marketplace Order": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Marketplace Orders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Audit Normalized Order Keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Marketplace Orders": {
+      "main": [
+        [
+          {
+            "node": "Flatten Marketplace Order Products",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Audit Deduplication Reconciliation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten Marketplace Order Products": {
+      "main": [
+        [
+          {
+            "node": "Final Deduplicate Marketplace Order Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Deduplicate Marketplace Order Rows": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Convert Marketplace Orders CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Marketplace Orders CSV": {
+      "main": [
+        [
+          {
+            "node": "Upload Marketplace Orders CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Gmail Message IDs": {
+      "main": [
+        [
+          {
+            "node": "Get Full Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "20a1607c-19e6-4037-bb0c-caf391eb33bd",
+  "meta": {
+    "instanceId": "31070b630398e137c9a90522906dbd5b83acb15e2c74f31ca90e5d90dfcd9fd0"
+  },
+  "nodeGroups": [],
+  "id": "UQkXrjRg34hs03Lh",
+  "tags": []
+}

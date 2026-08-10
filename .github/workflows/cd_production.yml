@@ -53,6 +53,6 @@ jobs:
             
             # 5. Reload Next.js server via PM2 (Zero-Downtime Reload)
             echo "Reloading application via PM2..."
-            pm2 reload next-automation-prod || pm2 restart next-automation-prod || true
+            pm2 reload email-app || pm2 restart email-app || true
             
-            echo "Deployment completed successfully! Sistem next-automation-prod berhasil di-update."
+            echo "Deployment completed successfully! Sistem email-app berhasil di-update."

@@ -1,0 +1,58 @@
+name: Continuous Deployment Production
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  deploy:
+    name: Deploy to VPS Production
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy Next.js App to VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          port: 22
+          script: |
+            # Hentikan eksekusi script jika ada perintah yang error
+            set -e
+            
+            # Pindah ke direktori proyek production di VPS
+            echo "Memulai proses deployment ke server..."
+            cd /var/www/next-automation-prod
+            
+            # Perbaiki error Git "dubious ownership" jika folder milik user lain
+            git config --global --add safe.directory /var/www/next-automation-prod
+            
+            # 1. Tarik pembaruan kode terbaru dari branch master
+            echo "Pulling latest code from master..."
+            git fetch origin master
+            git checkout master
+            git reset --hard origin/master
+            
+            # 2. Setup environment NVM & Install dependensi Javascript (NPM)
+            echo "Installing npm dependencies..."
+            export NVM_DIR="$HOME/.nvm"
+            [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+            export PATH=$PATH:/usr/local/bin:/usr/bin
+            
+            npm install
+            
+            # 3. Jalankan Migrasi Database Native PostgreSQL (scripts/migrate.ts)
+            echo "Running PostgreSQL native database migrations..."
+            npm run db:migrate
+            
+            # 4. Build aplikasi Next.js untuk lingkungan produksi
+            echo "Building Next.js application..."
+            npm run build
+            
+            # 5. Reload Next.js server via PM2 (Zero-Downtime Reload)
+            echo "Reloading application via PM2..."
+            pm2 reload next-automation-prod || pm2 restart next-automation-prod || true
+            
+            echo "Deployment completed successfully! Sistem next-automation-prod berhasil di-update."

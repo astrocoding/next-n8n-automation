@@ -15,6 +15,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const redirectUrl = searchParams.get("redirect") || "/dashboard";
   const reason = searchParams.get("reason");
+  const authError = searchParams.get("error");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -22,7 +23,11 @@ function LoginForm() {
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [globalError, setGlobalError] = useState<string | null>(
-    reason === "session_expired" ? "Your session expired. Please sign in again." : null
+    authError === "Configuration"
+      ? "Google Authentication configuration error. Please verify client ID and secret."
+      : reason === "session_expired"
+      ? "Your session expired. Please sign in again."
+      : null
   );
   const [isLoading, setIsLoading] = useState(false);
 
@@ -128,7 +133,7 @@ function LoginForm() {
       <Button
         type="button"
         variant="outline"
-        className="w-full flex items-center justify-center gap-2"
+        className="w-full flex items-center justify-center gap-2 cursor-pointer"
         onClick={handleGoogleLogin}
       >
         <svg className="h-4 w-4" viewBox="0 0 24 24">

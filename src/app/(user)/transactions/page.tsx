@@ -102,10 +102,33 @@ export default function TransactionsPage() {
     }
 
     loadData();
+
+    let eventSource: EventSource | null = null;
+    try {
+      eventSource = new EventSource("/api/notifications/stream");
+      eventSource.addEventListener("notification", (e: MessageEvent) => {
+        try {
+          const notif = JSON.parse(e.data);
+          if (
+            notif.type === "transaction_bulk" ||
+            notif.type === "transaction" ||
+            (typeof notif.title === "string" && notif.title.toLowerCase().includes("transaction"))
+          ) {
+            fetchTransactions();
+          }
+        } catch {
+          // Ignore parse error
+        }
+      });
+    } catch {
+      // EventSource failed
+    }
+
     return () => {
       ignore = true;
+      if (eventSource) eventSource.close();
     };
-  }, [page, pageSize, sortColumn, sortOrder, search]);
+  }, [page, pageSize, sortColumn, sortOrder, search, fetchTransactions]);
 
   const handleSortChange = (colKey: string) => {
     if (sortColumn === colKey) {

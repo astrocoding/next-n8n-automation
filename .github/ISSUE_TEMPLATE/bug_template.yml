@@ -1,0 +1,168 @@
+name: Bug Report
+description: Laporkan bug/issue agar bisa ditriage dan diperbaiki dengan cepat.
+title: "[BUG] "
+labels: ["bug"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Laporan Bug (Email Automation Project)
+        Isi form ini selengkap mungkin agar tim bisa langsung melakukan *reproduce*, menganalisis, dan memperbaiki *error* yang terjadi.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Ringkasan Bug
+      description: Jelaskan bug secara singkat dan jelas.
+      placeholder: "Contoh: Saat melakukan POST bulk transaction dari N8N, terjadi error 500."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: affected_route_group
+    attributes:
+      label: Modul / Area Terdampak
+      description: Pilih area modul yang mengalami kendala.
+      options:
+        - Autentikasi & Sesi (/login, /register, Google OAuth)
+        - Transaksi & Bulk Processing (/transactions, N8N Webhook)
+        - Master Data Kategori (/categories)
+        - Real-Time Notifikasi & OS Push (SSE Stream)
+        - User Settings & Edit Profile Modal
+        - User Dashboard (/dashboard)
+        - Dashboard Admin Users (/admin/users)
+        - Dashboard Admin Logs & Sessions (/admin/logs, /admin/sessions)
+        - Webhook Endpoint (/api/webhooks/transactions, /api/webhooks/retrieve)
+        - Landing Page & Navbar / Footer Layout
+        - Lainnya / Komponen Global
+    validations:
+      required: true
+
+  - type: input
+    id: affected_route_exact
+    attributes:
+      label: URL / Path Spesifik
+      description: Path spesifik tempat error terjadi.
+      placeholder: "Contoh: /transactions atau /api/transactions/bulk"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: affected_layers
+    attributes:
+      label: Layer Terdampak (Opsional)
+      description: Centang jika Anda mengetahui bagian teknis mana yang bermasalah.
+      options:
+        - label: React Components (UI / Client / Server Components)
+        - label: Next.js Pages & Layouts (App Router)
+        - label: API Routes / Webhook Handlers
+        - label: Database / PostgreSQL Pool / Migrations
+        - label: Styling (Variables CSS / Tailwind CSS)
+        - label: Autentikasi (JWT / Session Cookies / NextAuth)
+        - label: N8N Workflow Integration
+
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: Skenario Kejadian
+      description: Pilih aksi apa yang sedang dilakukan saat bug muncul.
+      options:
+        - Memuat halaman pertama kali (Initial Load / Hydration)
+        - Input Form / Modal Create atau Edit Data
+        - Filter / Search / Sorting / Pagination
+        - Membuka Modal UI / Dropdown Menu
+        - Mengirim Request Webhook Bulk (N8N Automation)
+        - Menekan tombol aksi (Save/Delete/Sign Out)
+        - Autentikasi / Sesi kadaluarsa
+        - Lainnya
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce_steps
+    attributes:
+      label: Langkah Reproduksi (Steps to Reproduce)
+      description: Berikan langkah urut agar bug bisa dipicu ulang oleh developer.
+      placeholder: |
+        1. Login sebagai User
+        2. Buka menu transaksi (/transactions)
+        3. Kirim request bulk via N8N ke /api/transactions/bulk
+        4. Notifikasi SSE tidak muncul di header bell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Hasil yang Diharapkan (Expected Behavior)
+      placeholder: "Data transaksi baru tersimpan dan notifikasi SSE muncul real-time."
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual_behavior
+    attributes:
+      label: Hasil Aktual (Actual Behavior)
+      placeholder: "Data tersimpan namun notifikasi SSE tidak ter-trigger dan muncul error di console."
+    validations:
+      required: true
+
+  - type: textarea
+    id: application_logs
+    attributes:
+      label: Log Error (Opsional)
+      description: Cantumkan cuplikan log dari Terminal Next.js (Server) atau Console Browser (DevTools) jika ada.
+      placeholder: "Error: duplicate key value violates unique constraint..."
+      render: shell
+    validations:
+      required: false
+
+  - type: input
+    id: user_role
+    attributes:
+      label: Role User
+      description: Role user yang digunakan saat error terjadi.
+      placeholder: "Contoh: Superadmin / User / Public (Tanpa Login)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (Browser/OS)
+      description: Informasi perangkat dan browser yang digunakan.
+      placeholder: "Contoh: Chrome Desktop macOS / Safari iOS Mobile"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Dampak Bisnis / Urgensi
+      options:
+        - Blocker (Fitur utama mati total / Error 500)
+        - High (Fungsi terganggu parah, misal page freeze/crash)
+        - Medium (Ada fitur gagal tapi masih ada jalan pintas)
+        - Low (Hanya isu tampilan/kosmetik)
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshot / Video
+      description: Tarik dan lepas (Drag & Drop) gambar atau paste link bukti visual di sini.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist Reporter
+      options:
+        - label: Saya sudah menuliskan langkah reproduksi yang jelas.
+          required: true
+        - label: Saya menggunakan issue ini murni untuk melaporkan Bug, bukan Feature Request.
+          required: true

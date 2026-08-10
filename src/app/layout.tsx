@@ -20,8 +20,18 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Email App - Transaction & Email Automation",
+  title: "Rekapsi - Transaction & Email Automation",
   description: "Production full-stack application built with Next.js and PostgreSQL",
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+    },
+  },
 };
 
 async function getNavbarUser() {

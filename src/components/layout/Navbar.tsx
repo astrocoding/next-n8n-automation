@@ -103,7 +103,7 @@ export function Navbar({ user, onOpenProfile }: NavbarProps) {
 
   return (
     <>
-      <nav className="sticky top-0 z-40 border-b border-[var(--color-border)] bg-white/95 backdrop-blur-md transition-all">
+      <nav className="fixed top-0 left-0 right-0 z-50 border-b border-[var(--color-border)] bg-white/95 backdrop-blur-md transition-all">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
           {/* Brand Logo & Name */}
           <div className="flex items-center gap-8">
@@ -269,6 +269,8 @@ export function Navbar({ user, onOpenProfile }: NavbarProps) {
           </div>
         )}
       </nav>
+      {/* Layout Spacer to preserve document flow & prevent layout shift */}
+      <div className="h-[61px] w-full shrink-0 pointer-events-none" aria-hidden="true" />
 
       {/* Integrated Profile Modal */}
       {user && (

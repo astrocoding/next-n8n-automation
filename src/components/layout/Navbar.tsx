@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { apiClient } from "@/lib/http/api-client";
 import { ProfileModal } from "@/components/auth/ProfileModal";
@@ -104,13 +105,21 @@ export function Navbar({ user, onOpenProfile }: NavbarProps) {
     <>
       <nav className="sticky top-0 z-40 border-b border-[var(--color-border)] bg-white/95 backdrop-blur-md transition-all">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
-          {/* Brand */}
+          {/* Brand Logo & Name */}
           <div className="flex items-center gap-8">
             <Link
               href={user ? (user.role === "superadmin" ? "/admin/dashboard" : "/dashboard") : "/"}
-              className="text-xl font-bold tracking-tight text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-focus)] rounded"
+              className="flex items-center gap-1.5 text-xl font-extrabold tracking-tight text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-focus)] rounded"
             >
-              EmailApp
+              <Image
+                src="/rekapsi.svg"
+                alt="Rekapsi Logo"
+                width={32}
+                height={32}
+                className="h-8 w-auto object-contain"
+                priority
+              />
+              <span>Rekapsi</span>
             </Link>
 
             {/* Desktop Navigation Links */}

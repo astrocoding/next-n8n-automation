@@ -34,41 +34,44 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Right Column: Gmail SVG Illustration */}
+          {/* Right Column: Email Icon + Badge + Dotted Circle (No Card Box) */}
           <div className="flex-1 flex justify-center lg:justify-end">
-            <div className="relative w-64 h-64 sm:w-80 sm:h-80 lg:w-96 lg:h-96 flex items-center justify-center">
-              {/* Outer Decorative Ring */}
+            <div className="relative w-64 h-64 sm:w-80 sm:h-80 lg:w-96 lg:h-96 flex flex-col items-center justify-center">
+              {/* Outer Decorative Dotted Ring */}
               <div className="absolute inset-0 rounded-full border-2 border-dashed border-[var(--color-primary)]/40 animate-spin-slow" />
-              
-              {/* Gmail Hero Emblem Graphic */}
-              <div className="relative z-10 flex flex-col items-center justify-center p-8 bg-slate-800/90 rounded-3xl border border-slate-700 shadow-2xl backdrop-blur-sm">
-                <svg
-                  className="w-28 h-28 sm:w-36 sm:h-36 drop-shadow-lg"
-                  viewBox="0 0 48 48"
-                  fill="none"
-                >
-                  <path
-                    fill="#4285F4"
-                    d="M45,16.2v20.8c0,2.2-1.8,4-4,4H35V24.5L45,16.2z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M3,16.2v20.8c0,2.2,1.8,4,4,4h8V24.5L3,16.2z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M35,11l-11,8.3L13,11h-0.2L3,16.2v3.3l21,15.8l21-15.8v-3.3L35.2,11H35z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M41,7H7C4.8,7,3,8.8,3,11v5.2l21,15.8l21-15.8V11C45,8.8,43.2,7,41,7z"
-                  />
-                </svg>
 
-                <div className="mt-4 flex items-center gap-2 rounded-full bg-[var(--color-primary)]/20 px-3 py-1 text-xs font-bold text-[var(--color-primary)]">
-                  <span className="h-2 w-2 rounded-full bg-[var(--color-primary)] animate-ping" />
-                  N8N Email Automation
-                </div>
+              {/* Email SVG Icon */}
+              <svg
+                className="relative z-10 w-28 h-28 sm:w-36 sm:h-36 drop-shadow-xl"
+                viewBox="0 0 24 24"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  x="2"
+                  y="4"
+                  width="20"
+                  height="16"
+                  rx="3"
+                  fill="#ffffff"
+                  stroke="var(--color-primary)"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M2.5 5.5L12 13L21.5 5.5"
+                  stroke="var(--color-primary)"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+
+              {/* N8N Email Automation Badge */}
+              <div className="relative z-10 mt-4 flex items-center gap-2 rounded-full bg-[var(--color-primary)]/20 px-3.5 py-1.5 text-xs font-bold text-[var(--color-primary)] backdrop-blur-sm border border-[var(--color-primary)]/30">
+                <span className="h-2 w-2 rounded-full bg-[var(--color-primary)] animate-ping" />
+                N8N Email Automation
               </div>
             </div>
           </div>
